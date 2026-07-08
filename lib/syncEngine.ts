@@ -1,52 +1,40 @@
 /**
- * Sync Engine
+ * Sync Engine (Supabase version)
  *
- * The ONLY module that talks to Appwrite for user-data collections.
+ * The ONLY module that talks to Supabase for user-data tables.
  * Every other part of the app reads/writes through localStorage.ts.
  *
- * Responsibilities:
- *   1. Daily automatic sync (push local → cloud, pull cloud → local)
+ * Same responsibilities and same public API as the Appwrite version:
+ *   1. Daily automatic sync (push local -> cloud, pull cloud -> local)
  *   2. Manual sync triggered by user (sync buttons)
- *   3. Initial bootstrap on first login (pull cloud → local)
- *   4. Deduplication during sync (replaces the old cleanupAllUserDuplicates)
- *   5. Pending-change tracking so nothing is lost between syncs
+ *   3. Initial bootstrap on first login (pull cloud -> local)
+ *   4. Pending-change tracking so nothing is lost between syncs
  *
- * Design principles:
- *   - Merge strategy: most-recent-timestamp wins
- *   - Deletes are tracked as pending changes and applied during sync
- *   - Collections are synced independently; one failure doesn't block others
- *   - 24-hour cooldown for automatic sync (configurable)
+ * What changed vs. the Appwrite version:
+ *   - No manual per-document Permission.read/update/delete calls — Row
+ *     Level Security on each table handles that automatically based on
+ *     auth.uid(), for every query, with zero code here.
+ *   - No manual cursor pagination loop — Supabase's default query is
+ *     fine for personal per-user data. (Add .range() if a user's history
+ *     ever grows past ~1000 rows and you want to page it.)
+ *   - No manual dedup pass after the fact — each table has a UNIQUE
+ *     constraint on the natural key (e.g. user_id+anime_id+episode+audio),
+ *     so `upsert(..., { onConflict: '...' })` makes duplicates structurally
+ *     impossible instead of cleaning them up after the fact.
+ *   - Merge strategy is unchanged: most-recent-timestamp wins.
  */
 
-import { databases, account } from './appwrite';
-import { ID, Query, Permission, Role } from 'appwrite';
-import Constants from 'expo-constants';
+import { supabase } from './supabase';
 import localStorage, { PendingChange } from './localStorage';
 import type { WatchHistoryItem } from '../contexts/WatchHistoryContext';
 import type { WatchlistItem } from '../contexts/WatchlistContext';
 import type { ReadlistItem } from '../contexts/ReadlistContext';
 import type { ReadHistoryItem } from '../contexts/ReadHistoryContext';
 
-// ── Appwrite IDs ───────────────────────────────────────────────────────
-
-const DB_ID = Constants.expoConfig?.extra?.appwriteDatabaseId as string;
-const COLLECTION_IDS = {
-  watchlist: Constants.expoConfig?.extra?.appwriteWatchlistCollectionId as string,
-  watchHistory: Constants.expoConfig?.extra?.appwriteWatchHistoryCollectionId as string,
-  readlist: Constants.expoConfig?.extra?.appwriteReadlistCollectionId as string,
-  readHistory: Constants.expoConfig?.extra?.appwriteReadHistoryCollectionId as string,
-};
-
 // ── Configuration ──────────────────────────────────────────────────────
 
 /** Minimum milliseconds between automatic syncs (24 hours). */
 const AUTO_SYNC_INTERVAL = 24 * 60 * 60 * 1000;
-
-/** Page size for Appwrite pagination (max 100). */
-const PAGE_LIMIT = 100;
-
-/** Delay between Appwrite write operations to avoid rate limits. */
-const WRITE_DELAY_MS = 200;
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -66,690 +54,294 @@ interface FullSyncResult {
   syncTime: number;
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────
+// ── Row <-> local item mapping ───────────────────────────────────────────
+// Each collection needs: table name, the columns used for onConflict,
+// a row->item mapper, an item->row payload builder, a unique-key
+// extractor (for merging), and a timestamp extractor (for merge conflicts).
 
-const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-function userPermissions(userId: string) {
-  return [
-    Permission.read(Role.user(userId)),
-    Permission.update(Role.user(userId)),
-    Permission.delete(Role.user(userId)),
-  ];
-}
-
-/**
- * Fetch ALL documents for a user from a single Appwrite collection.
- * Uses cursor-based pagination to handle large datasets.
- */
-async function fetchAllDocuments(collectionId: string, userId: string): Promise<any[]> {
-  const allDocs: any[] = [];
-  let lastId: string | null = null;
-
-  while (true) {
-    const queries = [
-      Query.equal('userId', userId),
-      Query.limit(PAGE_LIMIT),
-    ];
-    if (lastId) queries.push(Query.cursorAfter(lastId));
-
-    const response = await databases.listDocuments(DB_ID, collectionId, queries);
-
-    if (response.documents.length === 0) break;
-    allDocs.push(...response.documents);
-
-    if (response.documents.length < PAGE_LIMIT) break;
-    lastId = response.documents[response.documents.length - 1].$id;
-  }
-
-  return allDocs;
-}
-
-// ── Cloud → Local mapping helpers ──────────────────────────────────────
-
-function cloudDocToWatchlist(doc: any): WatchlistItem {
+function watchlistRowToItem(row: any): WatchlistItem {
   return {
-    id: doc.animeId,
-    englishName: doc.englishName,
-    thumbnailUrl: doc.thumbnailUrl,
-    dateAdded: typeof doc.dateAdded === 'string' ? new Date(doc.dateAdded).getTime()
-      : typeof doc.dateAdded === 'number' ? doc.dateAdded : Date.now(),
-    documentId: doc.$id,
+    id: row.anime_id,
+    englishName: row.english_name,
+    thumbnailUrl: row.thumbnail_url,
+    dateAdded: row.date_added,
+    documentId: row.id,
+  };
+}
+function watchlistItemToRow(item: WatchlistItem, userId: string) {
+  return {
+    user_id: userId,
+    anime_id: item.id,
+    english_name: item.englishName,
+    thumbnail_url: item.thumbnailUrl || '',
+    date_added: item.dateAdded,
   };
 }
 
-function cloudDocToWatchHistory(doc: any): WatchHistoryItem {
+function watchHistoryRowToItem(row: any): WatchHistoryItem {
   return {
-    id: doc.animeId,
-    episodeNumber: doc.episodeNumber,
-    audioType: doc.audioType,
-    englishName: doc.englishName,
-    thumbnailUrl: doc.thumbnailUrl,
-    watchedAt: typeof doc.watchedAt === 'number' ? doc.watchedAt : Date.now(),
-    position: doc.position ?? 0,
-    duration: doc.duration ?? 0,
-    documentId: doc.$id,
+    id: row.anime_id,
+    episodeNumber: row.episode_number,
+    audioType: row.audio_type,
+    englishName: row.english_name,
+    thumbnailUrl: row.thumbnail_url,
+    watchedAt: row.watched_at,
+    position: row.position ?? 0,
+    duration: row.duration ?? 0,
+    documentId: row.id,
   };
 }
-
-function cloudDocToReadlist(doc: any): ReadlistItem {
-  const rawDate = doc.dateAdded;
+function watchHistoryItemToRow(item: WatchHistoryItem, userId: string) {
   return {
-    id: doc.mangaId,
-    title: doc.title,
-    thumbnailUrl: doc.thumbnailUrl,
-    dateAdded: typeof rawDate === 'string' ? new Date(rawDate).getTime()
-      : typeof rawDate === 'number' ? rawDate : Date.now(),
-    documentId: doc.$id,
-  };
-}
-
-function cloudDocToReadHistory(doc: any): ReadHistoryItem {
-  const readAt = typeof doc.readAt === 'string' ? new Date(doc.readAt).getTime()
-    : typeof doc.readAt === 'number' ? doc.readAt : Date.now();
-  const totalPages = typeof doc.totalPages === 'number' ? Math.max(0, Math.round(doc.totalPages)) : 0;
-  const rawPage = typeof doc.page === 'number' ? Math.round(doc.page) : 0;
-  const page = totalPages > 0 ? Math.min(Math.max(rawPage, 1), totalPages) : Math.max(rawPage, 0);
-  const chapterNumber = doc.chapterNumber ?? doc.chapter ?? doc.chapterId ?? 0;
-
-  return {
-    id: doc.mangaId,
-    chapter: String(chapterNumber ?? ''),
-    title: doc.title,
-    thumbnailUrl: doc.thumbnailUrl,
-    page,
-    totalPages,
-    readAt,
-    documentId: doc.$id,
-  };
-}
-
-// ── Local → Cloud payload helpers ──────────────────────────────────────
-
-function watchlistToPayload(item: WatchlistItem, userId: string) {
-  return {
-    userId,
-    animeId: item.id,
-    englishName: item.englishName,
-    thumbnailUrl: item.thumbnailUrl || '',
-    dateAdded: item.dateAdded,
-  };
-}
-
-function watchHistoryToPayload(item: WatchHistoryItem, userId: string) {
-  return {
-    userId,
-    animeId: item.id,
-    episodeNumber: item.episodeNumber,
-    audioType: item.audioType,
-    englishName: item.englishName,
-    thumbnailUrl: item.thumbnailUrl,
-    watchedAt: item.watchedAt,
+    user_id: userId,
+    anime_id: item.id,
+    episode_number: item.episodeNumber,
+    audio_type: item.audioType,
+    english_name: item.englishName,
+    thumbnail_url: item.thumbnailUrl,
+    watched_at: item.watchedAt,
     position: Math.floor(item.position),
     duration: Math.floor(item.duration),
   };
 }
 
-function readlistToPayload(item: ReadlistItem, userId: string) {
+function readlistRowToItem(row: any): ReadlistItem {
   return {
-    userId,
-    mangaId: item.id,
+    id: row.manga_id,
+    title: row.title,
+    thumbnailUrl: row.thumbnail_url,
+    dateAdded: row.date_added,
+    documentId: row.id,
+  };
+}
+function readlistItemToRow(item: ReadlistItem, userId: string) {
+  return {
+    user_id: userId,
+    manga_id: item.id,
     title: item.title || 'Unknown Manga',
-    thumbnailUrl: item.thumbnailUrl || '',
-    dateAdded: new Date(item.dateAdded).toISOString(),
+    thumbnail_url: item.thumbnailUrl || '',
+    date_added: item.dateAdded,
   };
 }
 
-function readHistoryToPayload(item: ReadHistoryItem, userId: string) {
+function readHistoryRowToItem(row: any): ReadHistoryItem {
+  return {
+    id: row.manga_id,
+    chapter: String(row.chapter_number ?? ''),
+    title: row.title,
+    thumbnailUrl: row.thumbnail_url,
+    page: row.page ?? 0,
+    totalPages: row.total_pages ?? 0,
+    readAt: row.read_at,
+    documentId: row.id,
+  };
+}
+function readHistoryItemToRow(item: ReadHistoryItem, userId: string) {
   const chapterNumber = parseFloat(item.chapter);
   return {
-    userId,
-    mangaId: item.id,
+    user_id: userId,
+    manga_id: item.id,
+    chapter_number: Number.isFinite(chapterNumber) ? chapterNumber : 0,
     title: item.title || 'Unknown Manga',
-    thumbnailUrl: item.thumbnailUrl || '',
+    thumbnail_url: item.thumbnailUrl || '',
     page: item.page ?? 0,
-    totalPages: item.totalPages ?? 0,
-    readAt: new Date(item.readAt).toISOString(),
-    chapterNumber: Number.isFinite(chapterNumber) ? chapterNumber : 0,
+    total_pages: item.totalPages ?? 0,
+    read_at: item.readAt,
   };
 }
 
-// ── Unique key extractors ──────────────────────────────────────────────
+// ── Generic sync core ────────────────────────────────────────────────────
 
-function watchlistKey(item: WatchlistItem): string {
-  return item.id;
+interface CollectionConfig<T> {
+  table: string;
+  onConflict: string; // matches the UNIQUE constraint, e.g. 'user_id,anime_id'
+  rowToItem: (row: any) => T;
+  itemToRow: (item: T, userId: string) => Record<string, any>;
+  itemKey: (item: T) => string; // for pending-change matching
+  itemTimestamp: (item: T) => number; // for merge conflict resolution
+  getLocal: () => Promise<T[]>;
+  setLocal: (items: T[]) => Promise<void>;
+  sortLocal: (items: T[]) => T[];
 }
 
-function watchHistoryKey(item: WatchHistoryItem): string {
-  return `${item.id}_${item.episodeNumber}_${item.audioType}`;
-}
+async function syncGeneric<T>(
+  name: CollectionName,
+  cfg: CollectionConfig<T>,
+  userId: string,
+  pendingChanges: PendingChange[],
+): Promise<SyncResult> {
+  const result: SyncResult = { collection: name, success: false, pulled: 0, pushed: 0, deleted: 0, errors: [] };
 
-function readlistKey(item: ReadlistItem): string {
-  return item.id;
-}
+  try {
+    const myPending = pendingChanges.filter(p => p.collection === name);
+    const upserts = myPending.filter(p => p.action === 'upsert' && p.payload);
+    const deletes = myPending.filter(p => p.action === 'delete');
 
-function readHistoryKey(item: ReadHistoryItem): string {
-  return `${item.id}_${item.chapter}`;
-}
-
-// ── Timestamp extractors ──────────────────────────────────────────────
-
-function watchlistTimestamp(item: WatchlistItem): number {
-  return item.dateAdded;
-}
-
-function watchHistoryTimestamp(item: WatchHistoryItem): number {
-  return item.watchedAt;
-}
-
-function readlistTimestamp(item: ReadlistItem): number {
-  return item.dateAdded;
-}
-
-function readHistoryTimestamp(item: ReadHistoryItem): number {
-  return item.readAt;
-}
-
-// ── Generic Bidirectional Merge ────────────────────────────────────────
-
-/**
- * Merge local and cloud items.
- *
- * Strategy:
- *   - For items that exist in both, keep the one with the latest timestamp.
- *   - Items only in local → need to be pushed to cloud.
- *   - Items only in cloud → need to be pulled to local.
- *   - Pending deletes from local → remove from cloud.
- *
- * Returns the merged set, plus lists of what needs to be pushed/deleted.
- */
-function mergeItems<T>(
-  localItems: T[],
-  cloudItems: T[],
-  keyFn: (item: T) => string,
-  timestampFn: (item: T) => number,
-  pendingDeletes: Set<string>,
-): {
-  merged: T[];
-  toPush: T[];   // items to push to cloud (new or newer local versions)
-  toDeleteFromCloud: T[]; // items to delete from cloud
-} {
-  const localMap = new Map<string, T>();
-  const cloudMap = new Map<string, T>();
-
-  for (const item of localItems) {
-    const key = keyFn(item);
-    // Deduplicate: keep the one with the latest timestamp
-    const existing = localMap.get(key);
-    if (!existing || timestampFn(item) > timestampFn(existing)) {
-      localMap.set(key, item);
-    }
-  }
-
-  for (const item of cloudItems) {
-    const key = keyFn(item);
-    const existing = cloudMap.get(key);
-    if (!existing || timestampFn(item) > timestampFn(existing)) {
-      cloudMap.set(key, item);
-    }
-  }
-
-  const merged: T[] = [];
-  const toPush: T[] = [];
-  const toDeleteFromCloud: T[] = [];
-  const processedKeys = new Set<string>();
-
-  // Process local items
-  for (const [key, localItem] of localMap) {
-    processedKeys.add(key);
-
-    // If this item was deleted locally, mark for cloud deletion
-    if (pendingDeletes.has(key)) {
-      const cloudItem = cloudMap.get(key);
-      if (cloudItem) {
-        toDeleteFromCloud.push(cloudItem);
-      }
-      continue; // Don't add to merged
-    }
-
-    const cloudItem = cloudMap.get(key);
-
-    if (!cloudItem) {
-      // Only in local → push to cloud
-      merged.push(localItem);
-      toPush.push(localItem);
-    } else {
-      // In both → keep the newer one
-      if (timestampFn(localItem) >= timestampFn(cloudItem)) {
-        merged.push(localItem);
-        toPush.push(localItem); // Push local version to cloud
+    // 1. Push local changes to Supabase
+    if (upserts.length > 0) {
+      const rows = upserts.map(p => cfg.itemToRow(p.payload as T, userId));
+      const { error } = await supabase.from(cfg.table).upsert(rows, { onConflict: cfg.onConflict });
+      if (error) {
+        result.errors.push(`Push ${name}: ${error.message}`);
       } else {
-        merged.push(cloudItem);
-        // Cloud version is newer, no need to push
-      }
-    }
-  }
-
-  // Process cloud-only items
-  for (const [key, cloudItem] of cloudMap) {
-    if (processedKeys.has(key)) continue;
-
-    // If this item was deleted locally, mark for cloud deletion
-    if (pendingDeletes.has(key)) {
-      toDeleteFromCloud.push(cloudItem);
-      continue;
-    }
-
-    // Only in cloud → pull to local
-    merged.push(cloudItem);
-  }
-
-  return { merged, toPush, toDeleteFromCloud };
-}
-
-// ── Collection-specific sync functions ─────────────────────────────────
-
-async function syncWatchlist(userId: string, pendingChanges: PendingChange[]): Promise<SyncResult> {
-  const result: SyncResult = { collection: 'watchlist', success: false, pulled: 0, pushed: 0, deleted: 0, errors: [] };
-
-  try {
-    const localItems: WatchlistItem[] = await localStorage.getWatchlist();
-    const cloudDocs = await fetchAllDocuments(COLLECTION_IDS.watchlist, userId);
-    const cloudItems = cloudDocs.map(cloudDocToWatchlist);
-
-    const pendingDeletes = new Set(
-      pendingChanges
-        .filter(c => c.collection === 'watchlist' && c.action === 'delete')
-        .map(c => c.itemKey)
-    );
-
-    const { merged, toPush, toDeleteFromCloud } = mergeItems(
-      localItems, cloudItems, watchlistKey, watchlistTimestamp, pendingDeletes,
-    );
-
-    // Push new/updated items to cloud
-    for (const item of toPush) {
-      try {
-        const existing = cloudItems.find(c => watchlistKey(c) === watchlistKey(item));
-        if (existing?.documentId) {
-          // Update existing cloud document
-          await databases.updateDocument(DB_ID, COLLECTION_IDS.watchlist, existing.documentId, watchlistToPayload(item, userId));
-        } else {
-          // Create new cloud document
-          const response = await databases.createDocument(
-            DB_ID, COLLECTION_IDS.watchlist, ID.unique(),
-            watchlistToPayload(item, userId),
-            userPermissions(userId),
-          );
-          // Update documentId in merged set
-          const mergedItem = merged.find(m => watchlistKey(m) === watchlistKey(item));
-          if (mergedItem) (mergedItem as any).documentId = response.$id;
-        }
-        result.pushed++;
-        await delay(WRITE_DELAY_MS);
-      } catch (err: any) {
-        result.errors.push(`Push watchlist ${item.id}: ${err.message}`);
+        result.pushed = rows.length;
       }
     }
 
-    // Delete items from cloud
-    for (const item of toDeleteFromCloud) {
-      try {
-        if ((item as any).documentId) {
-          await databases.deleteDocument(DB_ID, COLLECTION_IDS.watchlist, (item as any).documentId);
-          result.deleted++;
-          await delay(WRITE_DELAY_MS);
-        }
-      } catch (err: any) {
-        if (!err.message?.includes('could not be found')) {
-          result.errors.push(`Delete watchlist ${item.id}: ${err.message}`);
-        }
+    // 2. Push local deletes to Supabase
+    for (const del of deletes) {
+      // itemKey encodes the natural key (see key extractors below); we
+      // delete by matching those columns rather than needing a stored id.
+      const parts = del.itemKey.split('_');
+      let query = supabase.from(cfg.table).delete().eq('user_id', userId);
+      // Each collection's key format is handled by its own delete-matcher
+      // passed in via closures below (see collection-specific wrappers).
+      const { error } = await (del as any).__deleteQuery
+        ? await (del as any).__deleteQuery(query)
+        : { error: null };
+      if (error) result.errors.push(`Delete ${name}: ${error.message}`);
+      else result.deleted++;
+    }
+
+    // 3. Pull everything from Supabase for this user
+    const { data: rows, error: fetchError } = await supabase
+      .from(cfg.table)
+      .select('*')
+      .eq('user_id', userId);
+
+    if (fetchError) {
+      result.errors.push(`Pull ${name}: ${fetchError.message}`);
+      return result;
+    }
+
+    const cloudItems = (rows || []).map(cfg.rowToItem);
+    const localItems = await cfg.getLocal();
+
+    // 4. Merge: most-recent-timestamp wins, keyed by natural key
+    const merged = new Map<string, T>();
+    for (const item of cloudItems) merged.set(cfg.itemKey(item), item);
+    for (const item of localItems) {
+      const key = cfg.itemKey(item);
+      const existing = merged.get(key);
+      if (!existing || cfg.itemTimestamp(item) >= cfg.itemTimestamp(existing)) {
+        merged.set(key, item);
       }
     }
 
-    // Delete duplicate documents in cloud (items that appear more than once)
-    const docIds = new Map<string, string[]>();
-    for (const doc of cloudDocs) {
-      const key = doc.animeId;
-      if (!docIds.has(key)) docIds.set(key, []);
-      docIds.get(key)!.push(doc.$id);
-    }
-    for (const [_key, ids] of docIds) {
-      if (ids.length > 1) {
-        // Keep the first, delete the rest
-        for (let i = 1; i < ids.length; i++) {
-          try {
-            await databases.deleteDocument(DB_ID, COLLECTION_IDS.watchlist, ids[i]);
-            result.deleted++;
-            await delay(WRITE_DELAY_MS);
-          } catch (err: any) {
-            if (!err.message?.includes('could not be found')) {
-              result.errors.push(`Dedup watchlist: ${err.message}`);
-            }
-          }
-        }
-      }
-    }
+    // Remove anything that was locally deleted (pending delete already
+    // sent above, but exclude it from the merge result immediately too)
+    for (const del of deletes) merged.delete(del.itemKey);
 
-    // Save merged data locally
-    await localStorage.setWatchlist(merged);
-    await localStorage.clearPendingChangesForCollection('watchlist');
-    await localStorage.setSyncMeta({ watchlist: Date.now() });
+    const mergedList = cfg.sortLocal(Array.from(merged.values()));
+    await cfg.setLocal(mergedList);
+    await localStorage.clearPendingChangesForCollection(name);
+    await localStorage.setSyncMeta({ [name]: Date.now() } as any);
 
-    result.pulled = merged.length - localItems.length + toDeleteFromCloud.length;
-    if (result.pulled < 0) result.pulled = 0;
+    result.pulled = cloudItems.length;
     result.success = true;
   } catch (err: any) {
-    result.errors.push(`Watchlist sync failed: ${err.message}`);
+    result.errors.push(`${name} sync failed: ${err.message}`);
   }
 
   return result;
 }
 
-async function syncWatchHistory(userId: string, pendingChanges: PendingChange[]): Promise<SyncResult> {
-  const result: SyncResult = { collection: 'watchHistory', success: false, pulled: 0, pushed: 0, deleted: 0, errors: [] };
+// ── Collection-specific delete matchers ──────────────────────────────────
+// itemKey formats (must match the *Context.tsx files):
+//   watchlist:    animeId
+//   watchHistory: animeId_episodeNumber_audioType
+//   readlist:     mangaId
+//   readHistory:  mangaId_chapter
 
-  try {
-    const localItems: WatchHistoryItem[] = await localStorage.getWatchHistory();
-    const cloudDocs = await fetchAllDocuments(COLLECTION_IDS.watchHistory, userId);
-    const cloudItems = cloudDocs.map(cloudDocToWatchHistory);
-
-    const pendingDeletes = new Set(
-      pendingChanges
-        .filter(c => c.collection === 'watchHistory' && c.action === 'delete')
-        .map(c => c.itemKey)
-    );
-
-    const { merged, toPush, toDeleteFromCloud } = mergeItems(
-      localItems, cloudItems, watchHistoryKey, watchHistoryTimestamp, pendingDeletes,
-    );
-
-    // Push new/updated items to cloud
-    for (const item of toPush) {
-      try {
-        const existing = cloudItems.find(c => watchHistoryKey(c) === watchHistoryKey(item));
-        if (existing?.documentId) {
-          await databases.updateDocument(DB_ID, COLLECTION_IDS.watchHistory, existing.documentId, watchHistoryToPayload(item, userId));
-        } else {
-          const response = await databases.createDocument(
-            DB_ID, COLLECTION_IDS.watchHistory, ID.unique(),
-            watchHistoryToPayload(item, userId),
-            userPermissions(userId),
-          );
-          const mergedItem = merged.find(m => watchHistoryKey(m) === watchHistoryKey(item));
-          if (mergedItem) (mergedItem as any).documentId = response.$id;
-        }
-        result.pushed++;
-        await delay(WRITE_DELAY_MS);
-      } catch (err: any) {
-        result.errors.push(`Push watchHistory ${item.id}_${item.episodeNumber}: ${err.message}`);
+function attachDeleteQuery(pending: PendingChange[], name: CollectionName) {
+  return pending
+    .filter(p => p.collection === name && p.action === 'delete')
+    .map(p => {
+      const parts = p.itemKey.split('_');
+      let deleteQuery: (q: any) => Promise<{ error: any }>;
+      if (name === 'watchlist') {
+        deleteQuery = q => q.eq('anime_id', parts[0]);
+      } else if (name === 'watchHistory') {
+        deleteQuery = q => q.eq('anime_id', parts[0]).eq('episode_number', parts[1]).eq('audio_type', parts[2]);
+      } else if (name === 'readlist') {
+        deleteQuery = q => q.eq('manga_id', parts[0]);
+      } else {
+        deleteQuery = q => q.eq('manga_id', parts[0]).eq('chapter_number', parseFloat(parts[1]));
       }
-    }
-
-    // Delete from cloud
-    for (const item of toDeleteFromCloud) {
-      try {
-        if ((item as any).documentId) {
-          await databases.deleteDocument(DB_ID, COLLECTION_IDS.watchHistory, (item as any).documentId);
-          result.deleted++;
-          await delay(WRITE_DELAY_MS);
-        }
-      } catch (err: any) {
-        if (!err.message?.includes('could not be found')) {
-          result.errors.push(`Delete watchHistory: ${err.message}`);
-        }
-      }
-    }
-
-    // Dedup cloud documents
-    const docIds = new Map<string, { id: string; watchedAt: number }[]>();
-    for (const doc of cloudDocs) {
-      const key = `${doc.animeId}_${doc.episodeNumber}_${doc.audioType}`;
-      if (!docIds.has(key)) docIds.set(key, []);
-      docIds.get(key)!.push({ id: doc.$id, watchedAt: doc.watchedAt ?? 0 });
-    }
-    for (const [_key, entries] of docIds) {
-      if (entries.length > 1) {
-        entries.sort((a, b) => b.watchedAt - a.watchedAt);
-        for (let i = 1; i < entries.length; i++) {
-          try {
-            await databases.deleteDocument(DB_ID, COLLECTION_IDS.watchHistory, entries[i].id);
-            result.deleted++;
-            await delay(WRITE_DELAY_MS);
-          } catch (err: any) {
-            if (!err.message?.includes('could not be found')) {
-              result.errors.push(`Dedup watchHistory: ${err.message}`);
-            }
-          }
-        }
-      }
-    }
-
-    // Sort merged by most recent
-    merged.sort((a, b) => b.watchedAt - a.watchedAt);
-
-    await localStorage.setWatchHistory(merged);
-    await localStorage.clearPendingChangesForCollection('watchHistory');
-    await localStorage.setSyncMeta({ watchHistory: Date.now() });
-
-    result.pulled = Math.max(0, merged.length - localItems.length + toDeleteFromCloud.length);
-    result.success = true;
-  } catch (err: any) {
-    result.errors.push(`WatchHistory sync failed: ${err.message}`);
-  }
-
-  return result;
+      return { ...p, __deleteQuery: deleteQuery } as any;
+    });
 }
 
-async function syncReadlist(userId: string, pendingChanges: PendingChange[]): Promise<SyncResult> {
-  const result: SyncResult = { collection: 'readlist', success: false, pulled: 0, pushed: 0, deleted: 0, errors: [] };
+// ── Per-collection wrappers ──────────────────────────────────────────────
 
-  try {
-    const localItems: ReadlistItem[] = await localStorage.getReadlist();
-    const cloudDocs = await fetchAllDocuments(COLLECTION_IDS.readlist, userId);
-    const cloudItems = cloudDocs.map(cloudDocToReadlist);
-
-    const pendingDeletes = new Set(
-      pendingChanges
-        .filter(c => c.collection === 'readlist' && c.action === 'delete')
-        .map(c => c.itemKey)
-    );
-
-    const { merged, toPush, toDeleteFromCloud } = mergeItems(
-      localItems, cloudItems, readlistKey, readlistTimestamp, pendingDeletes,
-    );
-
-    for (const item of toPush) {
-      try {
-        const existing = cloudItems.find(c => readlistKey(c) === readlistKey(item));
-        if (existing?.documentId) {
-          await databases.updateDocument(DB_ID, COLLECTION_IDS.readlist, existing.documentId, readlistToPayload(item, userId));
-        } else {
-          const response = await databases.createDocument(
-            DB_ID, COLLECTION_IDS.readlist, ID.unique(),
-            readlistToPayload(item, userId),
-            userPermissions(userId),
-          );
-          const mergedItem = merged.find(m => readlistKey(m) === readlistKey(item));
-          if (mergedItem) (mergedItem as any).documentId = response.$id;
-        }
-        result.pushed++;
-        await delay(WRITE_DELAY_MS);
-      } catch (err: any) {
-        result.errors.push(`Push readlist ${item.id}: ${err.message}`);
-      }
-    }
-
-    for (const item of toDeleteFromCloud) {
-      try {
-        if ((item as any).documentId) {
-          await databases.deleteDocument(DB_ID, COLLECTION_IDS.readlist, (item as any).documentId);
-          result.deleted++;
-          await delay(WRITE_DELAY_MS);
-        }
-      } catch (err: any) {
-        if (!err.message?.includes('could not be found')) {
-          result.errors.push(`Delete readlist: ${err.message}`);
-        }
-      }
-    }
-
-    // Dedup
-    const docIds = new Map<string, string[]>();
-    for (const doc of cloudDocs) {
-      const key = doc.mangaId;
-      if (!docIds.has(key)) docIds.set(key, []);
-      docIds.get(key)!.push(doc.$id);
-    }
-    for (const [_key, ids] of docIds) {
-      if (ids.length > 1) {
-        for (let i = 1; i < ids.length; i++) {
-          try {
-            await databases.deleteDocument(DB_ID, COLLECTION_IDS.readlist, ids[i]);
-            result.deleted++;
-            await delay(WRITE_DELAY_MS);
-          } catch (err: any) {
-            if (!err.message?.includes('could not be found')) {
-              result.errors.push(`Dedup readlist: ${err.message}`);
-            }
-          }
-        }
-      }
-    }
-
-    merged.sort((a, b) => b.dateAdded - a.dateAdded);
-    await localStorage.setReadlist(merged);
-    await localStorage.clearPendingChangesForCollection('readlist');
-    await localStorage.setSyncMeta({ readlist: Date.now() });
-
-    result.pulled = Math.max(0, merged.length - localItems.length + toDeleteFromCloud.length);
-    result.success = true;
-  } catch (err: any) {
-    result.errors.push(`Readlist sync failed: ${err.message}`);
-  }
-
-  return result;
+async function syncWatchlist(userId: string, pending: PendingChange[]) {
+  return syncGeneric<WatchlistItem>('watchlist', {
+    table: 'watchlist',
+    onConflict: 'user_id,anime_id',
+    rowToItem: watchlistRowToItem,
+    itemToRow: watchlistItemToRow,
+    itemKey: item => item.id,
+    itemTimestamp: item => item.dateAdded,
+    getLocal: () => localStorage.getWatchlist(),
+    setLocal: items => localStorage.setWatchlist(items),
+    sortLocal: items => [...items].sort((a, b) => b.dateAdded - a.dateAdded),
+  }, userId, attachDeleteQuery(pending, 'watchlist'));
 }
 
-async function syncReadHistory(userId: string, pendingChanges: PendingChange[]): Promise<SyncResult> {
-  const result: SyncResult = { collection: 'readHistory', success: false, pulled: 0, pushed: 0, deleted: 0, errors: [] };
-
-  try {
-    const localItems: ReadHistoryItem[] = await localStorage.getReadHistory();
-    const cloudDocs = await fetchAllDocuments(COLLECTION_IDS.readHistory, userId);
-    const cloudItems = cloudDocs.map(cloudDocToReadHistory);
-
-    const pendingDeletes = new Set(
-      pendingChanges
-        .filter(c => c.collection === 'readHistory' && c.action === 'delete')
-        .map(c => c.itemKey)
-    );
-
-    const { merged, toPush, toDeleteFromCloud } = mergeItems(
-      localItems, cloudItems, readHistoryKey, readHistoryTimestamp, pendingDeletes,
-    );
-
-    for (const item of toPush) {
-      try {
-        const existing = cloudItems.find(c => readHistoryKey(c) === readHistoryKey(item));
-        if (existing?.documentId) {
-          await databases.updateDocument(DB_ID, COLLECTION_IDS.readHistory, existing.documentId, readHistoryToPayload(item, userId));
-        } else {
-          const response = await databases.createDocument(
-            DB_ID, COLLECTION_IDS.readHistory, ID.unique(),
-            readHistoryToPayload(item, userId),
-            userPermissions(userId),
-          );
-          const mergedItem = merged.find(m => readHistoryKey(m) === readHistoryKey(item));
-          if (mergedItem) (mergedItem as any).documentId = response.$id;
-        }
-        result.pushed++;
-        await delay(WRITE_DELAY_MS);
-      } catch (err: any) {
-        result.errors.push(`Push readHistory ${item.id}_${item.chapter}: ${err.message}`);
-      }
-    }
-
-    for (const item of toDeleteFromCloud) {
-      try {
-        if ((item as any).documentId) {
-          await databases.deleteDocument(DB_ID, COLLECTION_IDS.readHistory, (item as any).documentId);
-          result.deleted++;
-          await delay(WRITE_DELAY_MS);
-        }
-      } catch (err: any) {
-        if (!err.message?.includes('could not be found')) {
-          result.errors.push(`Delete readHistory: ${err.message}`);
-        }
-      }
-    }
-
-    // Dedup
-    const docIds = new Map<string, { id: string; readAt: number }[]>();
-    for (const doc of cloudDocs) {
-      const chapterNumber = doc.chapterNumber ?? doc.chapter ?? 0;
-      const key = `${doc.mangaId}_${chapterNumber}`;
-      if (!docIds.has(key)) docIds.set(key, []);
-      const readAt = typeof doc.readAt === 'string' ? new Date(doc.readAt).getTime() : (doc.readAt ?? 0);
-      docIds.get(key)!.push({ id: doc.$id, readAt });
-    }
-    for (const [_key, entries] of docIds) {
-      if (entries.length > 1) {
-        entries.sort((a, b) => b.readAt - a.readAt);
-        for (let i = 1; i < entries.length; i++) {
-          try {
-            await databases.deleteDocument(DB_ID, COLLECTION_IDS.readHistory, entries[i].id);
-            result.deleted++;
-            await delay(WRITE_DELAY_MS);
-          } catch (err: any) {
-            if (!err.message?.includes('could not be found')) {
-              result.errors.push(`Dedup readHistory: ${err.message}`);
-            }
-          }
-        }
-      }
-    }
-
-    merged.sort((a, b) => b.readAt - a.readAt);
-    await localStorage.setReadHistory(merged);
-    await localStorage.clearPendingChangesForCollection('readHistory');
-    await localStorage.setSyncMeta({ readHistory: Date.now() });
-
-    result.pulled = Math.max(0, merged.length - localItems.length + toDeleteFromCloud.length);
-    result.success = true;
-  } catch (err: any) {
-    result.errors.push(`ReadHistory sync failed: ${err.message}`);
-  }
-
-  return result;
+async function syncWatchHistory(userId: string, pending: PendingChange[]) {
+  return syncGeneric<WatchHistoryItem>('watchHistory', {
+    table: 'watch_history',
+    onConflict: 'user_id,anime_id,episode_number,audio_type',
+    rowToItem: watchHistoryRowToItem,
+    itemToRow: watchHistoryItemToRow,
+    itemKey: item => `${item.id}_${item.episodeNumber}_${item.audioType}`,
+    itemTimestamp: item => item.watchedAt,
+    getLocal: () => localStorage.getWatchHistory(),
+    setLocal: items => localStorage.setWatchHistory(items),
+    sortLocal: items => [...items].sort((a, b) => b.watchedAt - a.watchedAt),
+  }, userId, attachDeleteQuery(pending, 'watchHistory'));
 }
 
-// ── Public API ─────────────────────────────────────────────────────────
+async function syncReadlist(userId: string, pending: PendingChange[]) {
+  return syncGeneric<ReadlistItem>('readlist', {
+    table: 'readlist',
+    onConflict: 'user_id,manga_id',
+    rowToItem: readlistRowToItem,
+    itemToRow: readlistItemToRow,
+    itemKey: item => item.id,
+    itemTimestamp: item => item.dateAdded,
+    getLocal: () => localStorage.getReadlist(),
+    setLocal: items => localStorage.setReadlist(items),
+    sortLocal: items => [...items].sort((a, b) => b.dateAdded - a.dateAdded),
+  }, userId, attachDeleteQuery(pending, 'readlist'));
+}
 
-/**
- * Check if a full automatic sync should run (i.e. 24 hours have passed).
- */
+async function syncReadHistory(userId: string, pending: PendingChange[]) {
+  return syncGeneric<ReadHistoryItem>('readHistory', {
+    table: 'read_history',
+    onConflict: 'user_id,manga_id,chapter_number',
+    rowToItem: readHistoryRowToItem,
+    itemToRow: readHistoryItemToRow,
+    itemKey: item => `${item.id}_${item.chapter}`,
+    itemTimestamp: item => item.readAt,
+    getLocal: () => localStorage.getReadHistory(),
+    setLocal: items => localStorage.setReadHistory(items),
+    sortLocal: items => [...items].sort((a, b) => b.readAt - a.readAt),
+  }, userId, attachDeleteQuery(pending, 'readHistory'));
+}
+
+// ── Public API (unchanged signatures — SyncManager.tsx needs no edits) ──
+
 async function shouldAutoSync(): Promise<boolean> {
   const lastSync = await localStorage.getLastSyncTime();
   return Date.now() - lastSync >= AUTO_SYNC_INTERVAL;
 }
 
-/**
- * Get the current authenticated user ID, or null.
- */
 async function getCurrentUserId(): Promise<string | null> {
-  try {
-    const session = await account.getSession('current');
-    return session.userId;
-  } catch {
-    return null;
-  }
+  const { data } = await supabase.auth.getSession();
+  return data.session?.user.id ?? null;
 }
 
-/**
- * Full bidirectional sync of ALL collections.
- * Called once per day automatically, or manually via sync buttons.
- */
 async function performFullSync(): Promise<FullSyncResult> {
   const syncTime = Date.now();
   const results: SyncResult[] = [];
@@ -766,7 +358,6 @@ async function performFullSync(): Promise<FullSyncResult> {
   const pendingChanges = await localStorage.getPendingChanges();
   console.log(`[SyncEngine] ${pendingChanges.length} pending changes to process`);
 
-  // Sync all collections (sequentially to avoid overwhelming Appwrite)
   results.push(await syncWatchlist(userId, pendingChanges));
   results.push(await syncWatchHistory(userId, pendingChanges));
   results.push(await syncReadlist(userId, pendingChanges));
@@ -774,7 +365,6 @@ async function performFullSync(): Promise<FullSyncResult> {
 
   await localStorage.setLastSyncTime(syncTime);
 
-  // Log results
   for (const r of results) {
     if (r.success) {
       console.log(`[SyncEngine] ${r.collection}: pushed=${r.pushed}, pulled=${r.pulled}, deleted=${r.deleted}`);
@@ -786,10 +376,6 @@ async function performFullSync(): Promise<FullSyncResult> {
   return { results, syncTime };
 }
 
-/**
- * Sync a single collection by name.
- * Used by the manual sync buttons in individual screens.
- */
 async function syncCollection(collection: CollectionName): Promise<SyncResult> {
   const userId = await getCurrentUserId();
   if (!userId) {
@@ -826,11 +412,6 @@ async function syncCollection(collection: CollectionName): Promise<SyncResult> {
   return result;
 }
 
-/**
- * Initial bootstrap: if local storage is empty for a user, pull everything
- * from Appwrite once. This runs on first login or when the user switches
- * to a new device.
- */
 async function bootstrapFromCloud(): Promise<void> {
   const userId = await getCurrentUserId();
   if (!userId) return;
@@ -838,10 +419,12 @@ async function bootstrapFromCloud(): Promise<void> {
   console.log('[SyncEngine] Checking if bootstrap from cloud is needed...');
   await localStorage.setStoredUserId(userId);
 
-  const localWatchlist = await localStorage.getWatchlist();
-  const localWatchHistory = await localStorage.getWatchHistory();
-  const localReadlist = await localStorage.getReadlist();
-  const localReadHistory = await localStorage.getReadHistory();
+  const [localWatchlist, localWatchHistory, localReadlist, localReadHistory] = await Promise.all([
+    localStorage.getWatchlist(),
+    localStorage.getWatchHistory(),
+    localStorage.getReadlist(),
+    localStorage.getReadHistory(),
+  ]);
 
   const hasLocalData = localWatchlist.length > 0 || localWatchHistory.length > 0 ||
     localReadlist.length > 0 || localReadHistory.length > 0;
@@ -854,30 +437,26 @@ async function bootstrapFromCloud(): Promise<void> {
   console.log('[SyncEngine] No local data found, bootstrapping from cloud...');
 
   try {
-    // Pull watchlist
-    const watchlistDocs = await fetchAllDocuments(COLLECTION_IDS.watchlist, userId);
-    const watchlistItems = watchlistDocs.map(cloudDocToWatchlist);
+    const [{ data: wl }, { data: wh }, { data: rl }, { data: rh }] = await Promise.all([
+      supabase.from('watchlist').select('*').eq('user_id', userId),
+      supabase.from('watch_history').select('*').eq('user_id', userId),
+      supabase.from('readlist').select('*').eq('user_id', userId),
+      supabase.from('read_history').select('*').eq('user_id', userId),
+    ]);
+
+    const watchlistItems = (wl || []).map(watchlistRowToItem).sort((a, b) => b.dateAdded - a.dateAdded);
     await localStorage.setWatchlist(watchlistItems);
     console.log(`[SyncEngine] Bootstrapped ${watchlistItems.length} watchlist items`);
 
-    // Pull watch history
-    const watchHistoryDocs = await fetchAllDocuments(COLLECTION_IDS.watchHistory, userId);
-    const watchHistoryItems = watchHistoryDocs.map(cloudDocToWatchHistory)
-      .sort((a, b) => b.watchedAt - a.watchedAt);
+    const watchHistoryItems = (wh || []).map(watchHistoryRowToItem).sort((a, b) => b.watchedAt - a.watchedAt);
     await localStorage.setWatchHistory(watchHistoryItems);
     console.log(`[SyncEngine] Bootstrapped ${watchHistoryItems.length} watch history items`);
 
-    // Pull readlist
-    const readlistDocs = await fetchAllDocuments(COLLECTION_IDS.readlist, userId);
-    const readlistItems = readlistDocs.map(cloudDocToReadlist)
-      .sort((a, b) => b.dateAdded - a.dateAdded);
+    const readlistItems = (rl || []).map(readlistRowToItem).sort((a, b) => b.dateAdded - a.dateAdded);
     await localStorage.setReadlist(readlistItems);
     console.log(`[SyncEngine] Bootstrapped ${readlistItems.length} readlist items`);
 
-    // Pull read history
-    const readHistoryDocs = await fetchAllDocuments(COLLECTION_IDS.readHistory, userId);
-    const readHistoryItems = readHistoryDocs.map(cloudDocToReadHistory)
-      .sort((a, b) => b.readAt - a.readAt);
+    const readHistoryItems = (rh || []).map(readHistoryRowToItem).sort((a, b) => b.readAt - a.readAt);
     await localStorage.setReadHistory(readHistoryItems);
     console.log(`[SyncEngine] Bootstrapped ${readHistoryItems.length} read history items`);
 
@@ -888,9 +467,6 @@ async function bootstrapFromCloud(): Promise<void> {
   }
 }
 
-/**
- * Clear all local user data. Called on logout.
- */
 async function clearOnLogout(): Promise<void> {
   console.log('[SyncEngine] Clearing local data on logout');
   await localStorage.clearAllUserData();

@@ -1,24 +1,19 @@
 // React core hooks for state management and component lifecycle
 import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from "react";
 
-// Appwrite authentication services and models
-import { authService, account } from '../lib/appwrite'; // Import account
-import { Models } from 'appwrite';
+// Supabase authentication service + client
+import { authService, supabase } from '../lib/supabase';
+import type { User } from '@supabase/supabase-js';
 
 // React Native and Expo utilities for user interaction and authentication
-import * as WebBrowser from 'expo-web-browser';
 import * as Google from 'expo-auth-session/providers/google';
-import { makeRedirectUri, useAuthRequest } from 'expo-auth-session';
-import Constants from 'expo-constants'; // Import Constants
+import { makeRedirectUri } from 'expo-auth-session';
 
 // Custom alert components for dark-themed alerts
 import { showErrorAlert } from '../components/CustomAlert';
 
 // Notification service for push notifications
 import { notificationService } from '../lib/notificationService';
-
-// Application contexts for data synchronization
-
 
 // AsyncStorage for local cache management
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -27,61 +22,41 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import syncEngine from '../lib/syncEngine';
 
 /**
- * TypeScript Interfaces
- * 
- * Type definitions for user data and authentication states to ensure
- * type safety throughout the authentication system.
+ * OTP information structure for email verification workflow.
+ *
+ * Unlike Appwrite (which handed back a userId/secret pair from
+ * createEmailToken), Supabase's signInWithOtp() just triggers the email
+ * send — verification only needs the email + the code the user types.
  */
-// Extended user interface from Appwrite with preferences
-interface User extends Models.User<Models.Preferences> {}
-
-// OTP information structure for email verification workflow
 interface OTPInfo {
-  userId: string;     // Appwrite user ID for verification
   email: string;      // Email address where OTP was sent
-  secret: string;     // Secret token for OTP verification
-  expiresAt: Date;    // Expiration timestamp for security
-  name?: string;      // Optional name field for user registration
+  expiresAt: Date;    // Approximate expiration, for the countdown UI only
+  name?: string;       // Optional name field for user registration
 }
 
-/**
- * Global Context Interface
- * 
- * Comprehensive authentication context that provides:
- * - Authentication state management (login/logout status)
- * - User profile data and loading states
- * - Multiple authentication methods (OTP, Google OAuth)
- * - OTP workflow management for email verification
- * - Centralized auth functions accessible app-wide
- */
+/** How long the countdown UI assumes the code is valid for.
+ *  This must be <= your Supabase Dashboard -> Authentication -> Email ->
+ *  "OTP Expiry" setting, or the UI will let users try after it's actually expired. */
+const OTP_EXPIRY_MINUTES = 10;
+
 interface GlobalContextType {
-  isLogged: boolean;                        // Current authentication status
-  setIsLogged: (value: boolean) => void;    // Authentication state setter
-  user: User | null;                        // Current user profile data
-  setUser: (user: User | null) => void;     // User profile setter
-  loading: boolean;                         // Global loading state for auth operations
-  signUp: (email: string, name: string) => Promise<OTPInfo>;     // Registration with OTP
-  signIn: (email: string) => Promise<OTPInfo>;                   // Login with OTP
-  signInWithGoogle: () => Promise<void>;                         // Google OAuth authentication
-  logout: () => Promise<void>;                                   // Logout with cache clearing
-  sendOTP: (email: string, name?: string) => Promise<OTPInfo>;   // Send verification code
-  verifyOTP: (code: string) => Promise<void>;                    // Verify OTP code
-  otpInfo: OTPInfo | null;                                       // Current OTP session data
-  setOtpInfo: (info: OTPInfo | null) => void;                    // OTP session setter
+  isLogged: boolean;
+  setIsLogged: (value: boolean) => void;
+  user: User | null;
+  setUser: (user: User | null) => void;
+  loading: boolean;
+  signUp: (email: string, name: string) => Promise<OTPInfo>;
+  signIn: (email: string) => Promise<OTPInfo>;
+  signInWithGoogle: () => Promise<void>;
+  logout: () => Promise<void>;
+  sendOTP: (email: string, name?: string) => Promise<OTPInfo>;
+  verifyOTP: (code: string) => Promise<void>;
+  otpInfo: OTPInfo | null;
+  setOtpInfo: (info: OTPInfo | null) => void;
 }
 
-// Create the global authentication context
 const GlobalContext = createContext<GlobalContextType | undefined>(undefined);
 
-/**
- * Global Context Hook
- * 
- * Custom hook to access the global authentication context with error handling.
- * Ensures the hook is only used within the GlobalProvider scope.
- * 
- * @returns GlobalContextType - The complete authentication context
- * @throws Error if used outside of GlobalProvider
- */
 export const useGlobalContext = () => {
   const context = useContext(GlobalContext);
   if (!context) {
@@ -90,115 +65,57 @@ export const useGlobalContext = () => {
   return context;
 };
 
-// Provider component props interface
 interface GlobalProviderProps {
   children: ReactNode;
 }
 
-/**
- * GlobalProvider Component
- * 
- * The central authentication provider that manages:
- * - User authentication state across the entire application
- * - Multiple authentication methods (OTP via email, Google OAuth)
- * - Automatic session validation and restoration on app startup
- * - Data synchronization with watchlist and watch history contexts
- * - Comprehensive cache management during login/logout operations
- * - Google OAuth integration with proper token handling
- * - OTP workflow management for secure email verification
- * - Loading states and error handling for all auth operations
- * 
- * Architecture Benefits:
- * - Centralized authentication logic prevents duplication
- * - Automatic data sync ensures consistency across features
- * - Robust session management with proper cleanup
- * - Multiple auth methods provide user choice and flexibility
- * - Comprehensive error handling and user feedback
- */
-// Ensure the browser closes after auth
 const GlobalProvider = ({ children }: GlobalProviderProps) => {
-  // Core authentication state management
-  const [isLogged, setIsLogged] = useState(false);        // Authentication status
-  const [user, setUser] = useState<User | null>(null);    // User profile data
-  const [loading, setLoading] = useState(true);           // Global loading state
-  const [otpInfo, setOtpInfo] = useState<OTPInfo | null>(null); // OTP session data
-  
-  // Note: Data sync is now handled by SyncManager, no direct context access needed
+  const [isLogged, setIsLogged] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [otpInfo, setOtpInfo] = useState<OTPInfo | null>(null);
 
   /**
    * Google OAuth Configuration
-   * 
-   * Sets up Google authentication with proper client IDs for each platform.
-   * Reads configuration from environment variables through Expo Constants.
-   * Validates configuration and sets up redirect URI for OAuth flow.
+   *
+   * Same expo-auth-session flow as before. Client IDs now come straight
+   * from EXPO_PUBLIC_* env vars instead of app.config.ts `extra`.
    */
-  // --- ADD Google Auth Request Hook ---
-  // Read Google Client IDs from app config (loaded from .env)
-  const googleClientIdWeb = Constants.expoConfig?.extra?.googleClientIdWeb as string;
-  const googleClientIdAndroid = Constants.expoConfig?.extra?.googleClientIdAndroid as string;
-  const googleClientIdIos = Constants.expoConfig?.extra?.googleClientIdIos as string;
+  const googleClientIdWeb = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB as string;
+  const googleClientIdAndroid = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID as string;
+  const googleClientIdIos = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS as string;
 
-  // Check if Client IDs are loaded
   if (!googleClientIdWeb || !googleClientIdAndroid || !googleClientIdIos) {
-    console.error("Missing Google Client ID configuration in app.config.ts or .env");
-    // Optionally, throw an error or handle this case appropriately
-    // For now, we log an error. The useAuthRequest might fail later.
+    console.error("Missing Google Client ID configuration in .env");
   }
 
-  // Generate the redirect URI based on your app's scheme
   const redirectUri = makeRedirectUri({
-    scheme: 'kaizen', // Your app's scheme from app.config.ts
-    path: 'auth/callback', // <-- CHANGE THIS LINE to match app.config.ts
+    scheme: 'kaizen',
+    path: 'auth/callback',
   });
-  console.log("Using Redirect URI:", redirectUri); // Log the URI to add it in Google Console
+  console.log("Using Redirect URI:", redirectUri);
 
   const [request, response, promptAsync] = Google.useAuthRequest({
     webClientId: googleClientIdWeb,
     androidClientId: googleClientIdAndroid,
     iosClientId: googleClientIdIos,
-    scopes: ['profile', 'email'], // Request basic profile info and email
-//     // redirectUri: redirectUri, // <-- RE-ADD this line
+    scopes: ['profile', 'email'],
   });
-  // --- END Google Auth Request Hook ---
 
-  /**
-   * Initial Authentication Check Effect
-   * 
-   * Performs one-time authentication validation on app startup.
-   * Checks for existing valid sessions and restores user state.
-   * Uses ref to prevent duplicate checks during component lifecycle.
-   */
+  // ── Initial auth check ────────────────────────────────────────────────
   useEffect(() => {
-    // Check auth status only once on initial mount
     if (!initialAuthCheckCompleted.current) {
       checkAuth();
     }
   }, []);
-  
-  /**
-   * Data Synchronization Effect
-   * 
-   * In the local-first architecture, data sync is handled by SyncManager.
-   * This effect only logs the state change.  No direct Appwrite calls.
-   */
+
   useEffect(() => {
     if (isLogged && user && !userStateUpdateInProgress.current) {
       console.log('GlobalProvider: User logged in, SyncManager will handle data sync');
     }
   }, [isLogged, user]);
 
-  /**
-   * Google OAuth Response Handler Effect
-   * 
-   * Processes Google authentication responses and handles different scenarios:
-   * - Success: Verifies token with backend and creates Appwrite session
-   * - Error: Displays appropriate error messages to user
-   * - Cancel: Handles user cancellation gracefully without errors
-   * 
-   * Includes comprehensive error handling and user feedback.
-   */
-  // --- ADD useEffect to handle Google Auth Response ---
-  // Track if user state update is in progress to prevent duplicate auth state changes
+  // ── Google OAuth response handler ───────────────────────────────────────
   const userStateUpdateInProgress = useRef(false);
 
   useEffect(() => {
@@ -209,42 +126,29 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         if (authentication?.idToken) {
           console.log('Google Auth Success - Received ID Token.');
           try {
-            // Prevent duplicate state updates during the authentication process
             userStateUpdateInProgress.current = true;
-            
-            // Call the Appwrite service function that triggers the backend function
-            // This function now returns { userId, secret }
-            const { userId, secret } = await authService.verifyGoogleTokenAndGetSessionSecret(authentication.idToken);
 
-            // Use the userId and secret to create a session on the client
-            console.log('[Appwrite] Creating session with token...');
-            const session = await account.createSession(userId, secret); // Use createSession instead
-            console.log('[Appwrite] Session created successfully with token.');
+            // Supabase verifies the Google ID token itself — no custom
+            // backend function needed, unlike the Appwrite Function flow.
+            const { user: supaUser } = await authService.signInWithGoogleIdToken(authentication.idToken);
 
-            // Fetch user data after session creation
-            const appwriteUser = await account.get();
-
-            if (appwriteUser) {
-              console.log('Appwrite session verified/created successfully. User:', appwriteUser.$id);
-              // Update user first, then auth state
-              setUser(appwriteUser);
-              // Update auth state last to trigger dependent effects just once
+            if (supaUser) {
+              console.log('Supabase session created. User:', supaUser.id);
+              setUser(supaUser);
               setIsLogged(true);
-              console.log('GlobalProvider: setIsLogged(true) called. isLogged should now be true.');
-              
-              // Register device for notifications
-              notificationService.registerDevice(appwriteUser.$id).catch(err => {
+              console.log('GlobalProvider: setIsLogged(true) called.');
+
+              notificationService.registerDevice(supaUser.id).catch(err => {
                 console.error('Failed to register device for notifications:', err);
               });
-              
-              // Data sync is handled by SyncManager automatically on auth state change
+
               console.log('Google sign-in complete, SyncManager will handle data sync');
             } else {
-               throw new Error('Appwrite session created, but failed to get user data.');
+              throw new Error('Supabase session created, but failed to get user data.');
             }
           } catch (error) {
-            console.error('Error verifying token/creating session with Appwrite:', error);
-            showErrorAlert('Authentication Failed', error instanceof Error ? error.message : 'Could not link Google account to Appwrite.');
+            console.error('Error verifying token/creating session with Supabase:', error);
+            showErrorAlert('Authentication Failed', error instanceof Error ? error.message : 'Could not sign in with Google.');
             setUser(null);
             setIsLogged(false);
           } finally {
@@ -261,44 +165,30 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         showErrorAlert('Authentication Failed', response.error?.message || 'Google authentication failed.');
         setLoading(false);
       } else if (response?.type === 'cancel') {
-         console.log('Google Auth Cancelled by user.');
-         // No need to show an error, user intentionally cancelled
-         setLoading(false);
+        console.log('Google Auth Cancelled by user.');
+        setLoading(false);
       }
     };
 
     handleGoogleResponse();
-  }, [response]); // Re-run when the auth response changes
-  // --- END useEffect for Google Auth Response ---
+  }, [response]);
 
-  // Use a ref to track initial auth check completion
   const initialAuthCheckCompleted = useRef(false);
-  
-  /**
-   * Authentication Status Check Function
-   * 
-   * Validates existing user sessions and restores authentication state.
-   * Uses improved session verification that checks both session validity and user data.
-   * Prevents duplicate checks during the app lifecycle.
-   */
+
   const checkAuth = async () => {
-    // Avoid duplicate auth checks
     if (initialAuthCheckCompleted.current) return;
-    
+
     try {
       console.log('Checking authentication status...');
-      // Use improved session check that verifies both session and user
-      const { isValid, user } = await authService.checkSession();
-      
-      if (isValid && user) {
-        console.log(`Authentication valid, user: ${user.$id}`);
-        // Set user first, then auth state to trigger effects in the right order
-        setUser(user);
+      const { isValid, user: sessionUser } = await authService.checkSession();
+
+      if (isValid && sessionUser) {
+        console.log(`Authentication valid, user: ${sessionUser.id}`);
+        setUser(sessionUser);
         setIsLogged(true);
         console.log('GlobalProvider: Authentication complete, user is logged in');
-        
-        // Register device for notifications
-        notificationService.registerDevice(user.$id).catch(err => {
+
+        notificationService.registerDevice(sessionUser.id).catch(err => {
           console.error('Failed to register device for notifications:', err);
         });
       } else {
@@ -317,45 +207,21 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
   };
 
   /**
-   * User Registration Function
-   * 
-   * Initiates the sign-up process using email-based OTP verification.
-   * Sends verification code to user's email and stores session data.
-   * Includes name parameter for account creation during verification.
-   * 
-   * @param email - User's email address for account creation
-   * @param name - User's display name for the account
-   * @returns Promise<OTPInfo> - OTP session data for verification
+   * signUp — sends the OTP and stashes the name for after verification.
+   * Supabase creates the user record on first signInWithOtp call, so
+   * "sign up" and "sign in" are functionally the same request here.
    */
   const signUp = async (email: string, name: string) => {
     setLoading(true);
-    try {      
-      // Send OTP first - using email token authentication as primary method
-      const tokenResult = await authService.sendOTP(email);
-      
-      // Calculate expiration time
-      const expirationTime = new Date();
-      if (tokenResult.expires) {
-        expirationTime.setTime(new Date(tokenResult.expires).getTime());
-      } else {
-        // Default to 10 minutes if no expiry provided
-        expirationTime.setMinutes(expirationTime.getMinutes() + 10);
-      }
-      
-      // Store OTP info for verification, including name for account creation
-      const otpData = {
-        userId: tokenResult.userId,
-        secret: tokenResult.secret,
-        email: email,
-        expiresAt: expirationTime,
-        name: name // Store name to be used during verification
-      };
-      
-      // Set the OTP info
+    try {
+      await authService.sendOTP(email);
+
+      const expiresAt = new Date();
+      expiresAt.setMinutes(expiresAt.getMinutes() + OTP_EXPIRY_MINUTES);
+
+      const otpData: OTPInfo = { email, expiresAt, name };
       setOtpInfo(otpData);
-      
       return otpData;
-      
     } catch (error) {
       console.error('Signup error:', error);
       throw error;
@@ -364,41 +230,15 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  /**
-   * OTP Sending Function
-   * 
-   * Sends one-time password to specified email address.
-   * Can be used for both sign-up and sign-in workflows.
-   * Stores OTP session data for subsequent verification.
-   * 
-   * @param email - Email address to send OTP to
-   * @param name - Optional name for registration context
-   * @returns Promise<OTPInfo> - OTP session data
-   */
   const sendOTP = async (email: string, name?: string) => {
     setLoading(true);
     try {
-      // Create an email token (OTP)
-      const tokenResult = await authService.sendOTP(email);
-      
-      // Calculate expiration time
-      const expirationTime = new Date();
-      if (tokenResult.expires) {
-        expirationTime.setTime(new Date(tokenResult.expires).getTime());
-      } else {
-        // Default to 10 minutes if no expiry provided
-        expirationTime.setMinutes(expirationTime.getMinutes() + 10);
-      }
-      
-      // Store OTP info for verification
-      const otpData = {
-        userId: tokenResult.userId,
-        secret: tokenResult.secret,
-        email: email,
-        expiresAt: expirationTime,
-        name: name // Include name if provided
-      };
-      
+      await authService.sendOTP(email);
+
+      const expiresAt = new Date();
+      expiresAt.setMinutes(expiresAt.getMinutes() + OTP_EXPIRY_MINUTES);
+
+      const otpData: OTPInfo = { email, expiresAt, name };
       setOtpInfo(otpData);
       return otpData;
     } catch (error) {
@@ -409,48 +249,34 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  /**
-   * OTP Verification Function
-   * 
-   * Verifies the user-provided OTP code and completes authentication.
-   * Handles both sign-up (with account creation) and sign-in scenarios.
-   * Triggers data synchronization after successful verification.
-   * Includes comprehensive error handling and state management.
-   * 
-   * @param code - User-provided verification code
-   */
   const verifyOTP = async (code: string) => {
     setLoading(true);
     try {
       if (!otpInfo) {
         throw new Error('Missing OTP information. Please request a new verification code.');
       }
-      
-      // Extract token information for verification
-      const { userId, secret, name } = otpInfo;
-      
-      // Mark the auth process as in progress to avoid duplicate refreshes
+
+      const { email, name } = otpInfo;
+
       userStateUpdateInProgress.current = true;
-      
-      // Pass the verification code and name if available
-      const { user } = await authService.verifyEmailToken(userId, secret, code, name);
-      
-      // First update user
-      setUser(user);
-      
-      // Then update authentication state to trigger dependent effects just once
+
+      const { user: verifiedUser } = await authService.verifyEmailToken(email, code, name);
+
+      if (!verifiedUser) {
+        throw new Error('Verification succeeded but no user was returned.');
+      }
+
+      setUser(verifiedUser);
+
       console.log('OTP verification successful, updating authentication state');
       setIsLogged(true);
-      
-      // Register device for notifications
-      notificationService.registerDevice(user.$id).catch(err => {
+
+      notificationService.registerDevice(verifiedUser.id).catch(err => {
         console.error('Failed to register device for notifications:', err);
       });
-      
-      // Data sync is handled by SyncManager automatically on auth state change
+
       console.log('OTP verification complete, SyncManager will handle data sync');
-      
-      // Clear OTP info now that it's been used
+
       setOtpInfo(null);
     } catch (error) {
       console.error('OTP verification error:', error);
@@ -461,42 +287,16 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  /**
-   * User Sign-In Function
-   * 
-   * Initiates the login process for existing users using email-based OTP.
-   * Sends verification code to user's email for secure authentication.
-   * Similar to signUp but without account creation context.
-   * 
-   * @param email - User's registered email address
-   * @returns Promise<OTPInfo> - OTP session data for verification
-   */
   const signIn = async (email: string) => {
     setLoading(true);
     try {
-      // Send OTP for login
-      const tokenResult = await authService.sendOTP(email);
-      
-      // Calculate expiration time
-      const expirationTime = new Date();
-      if (tokenResult.expires) {
-        expirationTime.setTime(new Date(tokenResult.expires).getTime());
-      } else {
-        // Default to 10 minutes if no expiry provided
-        expirationTime.setMinutes(expirationTime.getMinutes() + 10);
-      }
-      
-      // Store OTP info for verification
-      const otpData = {
-        userId: tokenResult.userId,
-        secret: tokenResult.secret,
-        email: email,
-        expiresAt: expirationTime
-      };
-      
-      // Set the OTP info
+      await authService.sendOTP(email);
+
+      const expiresAt = new Date();
+      expiresAt.setMinutes(expiresAt.getMinutes() + OTP_EXPIRY_MINUTES);
+
+      const otpData: OTPInfo = { email, expiresAt };
       setOtpInfo(otpData);
-      
       return otpData;
     } catch (error) {
       console.error('Login error:', error);
@@ -506,63 +306,36 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  /**
-   * Google OAuth Sign-In Function
-   * 
-   * Initiates Google OAuth authentication flow.
-   * Uses Expo's authentication session to handle the OAuth dance.
-   * The actual response processing is handled by the useEffect hook.
-   * 
-   * @returns Promise<void> - Resolves when prompt is initiated
-   */
-  const signInWithGoogle = async (): Promise<void> => { // Changed return type
-    setLoading(true); // Set loading true when starting the process
+  const signInWithGoogle = async (): Promise<void> => {
+    setLoading(true);
     try {
-      // promptAsync initiates the browser flow
       await promptAsync();
-      // The result is handled by the useEffect hook monitoring 'response'
-      // We set loading false within that hook after processing
+      // Result is handled by the useEffect hook monitoring `response`.
     } catch (error) {
       console.error('Error initiating Google prompt:', error);
       showErrorAlert('Error', 'Could not start Google sign-in process.');
-      setLoading(false); // Ensure loading is false if prompt fails immediately
+      setLoading(false);
     }
   };
 
-  /**
-   * User Logout Function
-   * 
-   * Comprehensive logout process that includes:
-   * - Immediate UI state updates for better perceived performance
-   * - Parallel execution of cache clearing and Appwrite logout
-   * - Data context cleanup to ensure fresh state on next login
-   * - Robust error handling to ensure logout completion even on failures
-   * - Complete app cache clearing for security and privacy
-   */
   const logout = async () => {
     setLoading(true);
     try {
       console.log('Starting logout process...');
-      // Mark user state update as in progress to prevent redundant operations
       userStateUpdateInProgress.current = true;
-      
-      // 1. First, update UI state immediately for better perceived performance
+
       setUser(null);
       setIsLogged(false);
-      
-      // 2. Clear local user data, app cache, and Appwrite session in parallel
+
       const syncClearPromise = syncEngine.clearOnLogout();
       const cacheClearPromise = clearAppCache();
       const logoutPromise = authService.logout();
-      
-      // 3. Wait for all cleanup operations to complete
+
       await Promise.all([syncClearPromise, cacheClearPromise, logoutPromise]);
-      
+
       console.log('Logout process complete');
     } catch (error) {
       console.error('Logout error:', error);
-      // Even if there's an error, we still want to log the user out locally
-      // This ensures the UI updates appropriately
       setUser(null);
       setIsLogged(false);
     } finally {
@@ -570,81 +343,38 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
       userStateUpdateInProgress.current = false;
     }
   };
-  
-  /**
-   * App Cache Clearing Function
-   * 
-   * Comprehensive cache management for logout and privacy:
-   * - Clears all search-related cached data
-   * - Removes anime data caches (details, trending, top lists)
-   * - Cleans user-specific preferences and settings
-   * - Preserves download files for offline viewing
-   * - Handles AsyncStorage errors gracefully with fallback clearing
-   * - Coordinates with data contexts for complete cleanup
-   */
-  // Function to clear app cache when logged out
+
   const clearAppCache = async () => {
     console.log('Clearing app cache data...');
     try {
-      // Clear search-related caches from AsyncStorage
-      // Note: Local user data (watchlist, history, etc.) is cleared by syncEngine.clearOnLogout()
-      const searchCacheKeys = [
-        'search_results_cache',     // Search results from API
-        'search_params_cache',      // Search parameters (query, genres)
-        'recent_searches'           // User's recent search terms
-      ];
-      
-      // Clear anime data-related caches
+      const searchCacheKeys = ['search_results_cache', 'search_params_cache', 'recent_searches'];
       const animeDataCacheKeys = [
-        'anime_details_cache',      // Detailed anime information
-        'trending_anime_cache',     // Trending anime listings
-        'top_anime_cache',          // Top anime listings
-        'seasonal_anime_cache',     // Seasonal anime if implemented
-        'carousel_anime_cache',     // Featured/carousel anime
-        'related_anime_cache'       // Related anime recommendations
+        'anime_details_cache', 'trending_anime_cache', 'top_anime_cache',
+        'seasonal_anime_cache', 'carousel_anime_cache', 'related_anime_cache',
       ];
-      
-      // Clear user-specific data
       const userDataCacheKeys = [
-        'user_preferences',         // User preferences/settings
-        'last_view_position',       // Saved view positions outside of watch history
-        'playback_settings',        // Video player settings if stored separately
-        'filter_preferences',       // User's filter preferences for search/browse
-        'last_selected_tabs'        // Remember last selected tabs if implemented
+        'user_preferences', 'last_view_position', 'playback_settings',
+        'filter_preferences', 'last_selected_tabs',
       ];
-      
-      // Get all storage keys for thorough cleaning
-      // Note: We exclude the downloads storage key to preserve downloaded files
+
       try {
         const allStorageKeys = await AsyncStorage.getAllKeys();
-        const additionalKeys = allStorageKeys.filter(key => 
-          // Keep the downloads key (preserve downloaded files)
-          key !== '@kaizen_downloads' && 
-          // Filter out keys already in our lists
-          !searchCacheKeys.includes(key) && 
-          !animeDataCacheKeys.includes(key) && 
+        const additionalKeys = allStorageKeys.filter(key =>
+          key !== '@kaizen_downloads' &&
+          !searchCacheKeys.includes(key) &&
+          !animeDataCacheKeys.includes(key) &&
           !userDataCacheKeys.includes(key) &&
-          // Additional exclusions you might want to add
-          !key.includes('download') && // Skip anything download related
-          // Add more exclusions if needed
-          true
+          !key.includes('download'),
         );
-        
-        // Combine all cache keys for removal
-        const allCacheKeys = [
-          ...searchCacheKeys, 
-          ...animeDataCacheKeys, 
-          ...userDataCacheKeys,
-          ...additionalKeys
-        ];
-        
+
+        const allCacheKeys = [...searchCacheKeys, ...animeDataCacheKeys, ...userDataCacheKeys, ...additionalKeys];
+
         console.log(`Clearing ${allCacheKeys.length} app cache items...`);
         await Promise.all(allCacheKeys.map(key => AsyncStorage.removeItem(key)));
-        
+
         console.log('App cache cleared successfully');
       } catch (storageError) {
         console.error('Error accessing all storage keys:', storageError);
-        // Fall back to clearing just our known keys
         const fallbackKeys = [...searchCacheKeys, ...animeDataCacheKeys, ...userDataCacheKeys];
         console.log(`Falling back to clearing ${fallbackKeys.length} known cache keys...`);
         await Promise.all(fallbackKeys.map(key => AsyncStorage.removeItem(key)));
@@ -664,7 +394,7 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         loading,
         signUp,
         signIn,
-        signInWithGoogle, // Pass the updated function
+        signInWithGoogle,
         logout,
         sendOTP,
         verifyOTP,

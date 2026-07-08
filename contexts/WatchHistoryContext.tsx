@@ -2,14 +2,15 @@
  * WatchHistoryContext – LOCAL-FIRST
  *
  * All reads/writes go to AsyncStorage via localStorage.ts.
- * NO direct Appwrite calls.  Cloud sync is handled by SyncEngine.
+ * NO direct Supabase calls except reading the current session for
+ * userId.  Cloud sync is handled by SyncEngine.
  *
  * The public API is identical to the old version so that no screen
  * components need to change.
  */
 
 import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
-import { account } from '../lib/appwrite';
+import { supabase } from '../lib/supabase';
 import localStorage from '../lib/localStorage';
 import syncEngine from '../lib/syncEngine';
 import { showErrorAlert, showSuccessAlert } from '../components/CustomAlert';
@@ -25,7 +26,7 @@ export interface WatchHistoryItem {
   watchedAt: number;           // timestamp when watched
   position: number;            // playback position in milliseconds
   duration: number;            // total duration in milliseconds
-  documentId?: string;         // Appwrite document ID (populated after sync)
+  documentId?: string;         // Supabase row id (populated after sync)
 }
 
 interface WatchHistoryContextType {
@@ -39,7 +40,6 @@ interface WatchHistoryContextType {
   isLoading: boolean;
   isSyncing: boolean;
   refreshWatchHistory: () => Promise<WatchHistoryItem[] | undefined>;
-  /** Re-read local storage into state without triggering cloud sync */
   reloadFromLocal: () => Promise<void>;
   syncHistory: () => Promise<void>;
   cleanupDuplicateDocuments: (animeId: string, episodeNumber: string, audioType: 'sub' | 'dub') => Promise<void>;
@@ -47,11 +47,7 @@ interface WatchHistoryContextType {
   isAuthenticated: boolean;
 }
 
-// ── Context ────────────────────────────────────────────────────────────
-
 const WatchHistoryContext = createContext<WatchHistoryContextType | undefined>(undefined);
-
-// ── Provider ───────────────────────────────────────────────────────────
 
 export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [history, setHistory] = useState<WatchHistoryItem[]>([]);
@@ -61,15 +57,15 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const historyRef = useRef<WatchHistoryItem[]>([]);
 
-  // Keep ref in sync
   useEffect(() => { historyRef.current = history; }, [history]);
 
   // ── Auth check ──────────────────────────────────────────────────────
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        const session = await account.getSession('current');
-        setUserId(session.userId);
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session) throw error ?? new Error('No session');
+        setUserId(data.session.user.id);
         setIsAuthenticated(true);
       } catch {
         setUserId(null);
@@ -103,12 +99,9 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     loadLocal();
   }, [userId]);
 
-  // ── Persist helper ──────────────────────────────────────────────────
   const persistLocally = useCallback(async (items: WatchHistoryItem[]) => {
     await localStorage.setWatchHistory(items);
   }, []);
-
-  // ── Public API ──────────────────────────────────────────────────────
 
   const addToHistory = useCallback(async (item: Omit<WatchHistoryItem, 'documentId' | 'watchedAt'>) => {
     if (!userId) {
@@ -126,7 +119,6 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     let updatedHistory: WatchHistoryItem[];
 
     if (existingIndex !== -1) {
-      // Update existing item
       const updated = {
         ...currentHistory[existingIndex],
         position: item.position,
@@ -137,17 +129,14 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
       updatedHistory = [...currentHistory];
       updatedHistory[existingIndex] = updated;
     } else {
-      // New item
       const newItem: WatchHistoryItem = { ...item, watchedAt };
       updatedHistory = [newItem, ...currentHistory];
     }
 
-    // Sort by most recent
     updatedHistory.sort((a, b) => b.watchedAt - a.watchedAt);
     setHistory(updatedHistory);
     await persistLocally(updatedHistory);
 
-    // Track for next sync
     const key = `${item.id}_${item.episodeNumber}_${item.audioType}`;
     await localStorage.addPendingChange({
       collection: 'watchHistory',
@@ -185,7 +174,6 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
       return;
     }
 
-    // Track all items as pending deletes
     for (const item of historyRef.current) {
       const key = `${item.id}_${item.episodeNumber}_${item.audioType}`;
       await localStorage.addPendingChange({
@@ -218,22 +206,13 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return episodes.length > 0 ? episodes[0] : null;
   }, []);
 
-  /**
-   * reloadFromLocal – Re-reads local storage into React state.
-   * Does NOT trigger any cloud sync.  Used by SyncManager after
-   * it has already pushed/pulled data via SyncEngine.
-   */
   const reloadFromLocal = useCallback(async () => {
     try {
-      // Re-hydrate auth state if missing (e.g. after new signup – session
-      // did not exist when the context first mounted).
       if (!userId) {
-        try {
-          const session = await account.getSession('current');
-          setUserId(session.userId);
+        const { data } = await supabase.auth.getSession();
+        if (data.session) {
+          setUserId(data.session.user.id);
           setIsAuthenticated(true);
-        } catch {
-          // Still no session – leave as unauthenticated
         }
       }
       const items = await localStorage.getWatchHistory();
@@ -245,21 +224,14 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [userId]);
 
-  /**
-   * refreshWatchHistory – Triggers a cloud sync for watch history,
-   * then reloads from local storage.  Called by manual sync button.
-   */
   const refreshWatchHistory = useCallback(async (): Promise<WatchHistoryItem[] | undefined> => {
-    // Re-check auth
-    try {
-      const session = await account.getSession('current');
-      if (session) {
-        if (!userId || userId !== session.userId) {
-          setUserId(session.userId);
-          setIsAuthenticated(true);
-        }
+    const { data } = await supabase.auth.getSession();
+    if (data.session) {
+      if (!userId || userId !== data.session.user.id) {
+        setUserId(data.session.user.id);
+        setIsAuthenticated(true);
       }
-    } catch {
+    } else {
       setIsAuthenticated(false);
       setUserId(null);
       setHistory([]);
@@ -293,9 +265,6 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [userId, history]);
 
-  /**
-   * syncHistory – Manual sync triggered by user button.
-   */
   const syncHistory = useCallback(async () => {
     if (!userId) {
       showErrorAlert('Not logged in', 'Please log in to sync your watch history.');
@@ -318,19 +287,14 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [userId]);
 
-  /**
-   * cleanupDuplicateDocuments – Now a no-op locally.
-   * Deduplication happens during sync in SyncEngine.
-   */
+  // Dedup is now handled structurally by the DB's UNIQUE constraint,
+  // so these remain no-ops — kept for API compatibility with screens.
   const cleanupDuplicateDocuments = useCallback(async (
     _animeId: string, _episodeNumber: string, _audioType: 'sub' | 'dub',
-  ) => {
-    // No-op: dedup is handled by SyncEngine during sync
-  }, []);
+  ) => {}, []);
 
   const cleanupAllUserDuplicates = useCallback(async () => {
-    // No-op: dedup is handled by SyncEngine during sync
-    console.log('[WatchHistory] Local dedup not needed — handled by SyncEngine during sync');
+    console.log('[WatchHistory] Dedup not needed — enforced by DB unique constraint');
   }, []);
 
   return (
@@ -357,8 +321,6 @@ export const WatchHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ 
     </WatchHistoryContext.Provider>
   );
 };
-
-// ── Hook ───────────────────────────────────────────────────────────────
 
 export const useWatchHistory = () => {
   const context = useContext(WatchHistoryContext);

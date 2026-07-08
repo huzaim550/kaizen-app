@@ -2,14 +2,15 @@
  * WatchlistContext – LOCAL-FIRST
  *
  * All reads/writes go to AsyncStorage via localStorage.ts.
- * NO direct Appwrite calls.  Cloud sync is handled by SyncEngine.
+ * NO direct Supabase calls except reading the current session for
+ * userId.  Cloud sync is handled by SyncEngine.
  *
  * The public API is identical to the old version so that no screen
  * components need to change.
  */
 
 import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
-import { account } from '../lib/appwrite';
+import { supabase } from '../lib/supabase';
 import localStorage from '../lib/localStorage';
 import syncEngine from '../lib/syncEngine';
 import { showErrorAlert, showSuccessAlert } from '../components/CustomAlert';
@@ -21,7 +22,7 @@ export interface WatchlistItem {
   englishName: string;     // Anime name
   thumbnailUrl: string;    // Thumbnail URL
   dateAdded: number;       // Timestamp when added
-  documentId?: string;     // Appwrite document ID (populated after sync)
+  documentId?: string;     // Supabase row id (populated after sync)
 }
 
 interface WatchlistContextType {
@@ -33,16 +34,11 @@ interface WatchlistContextType {
   isLoading: boolean;
   isSyncing: boolean;
   refreshWatchlist: () => Promise<void>;
-  /** Re-read local storage into state without triggering cloud sync */
   reloadFromLocal: () => Promise<void>;
   isAuthenticated: boolean;
 }
 
-// ── Context ────────────────────────────────────────────────────────────
-
 const WatchlistContext = createContext<WatchlistContextType | undefined>(undefined);
-
-// ── Provider ───────────────────────────────────────────────────────────
 
 export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
@@ -51,12 +47,13 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [userId, setUserId] = useState<string | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
 
-  // ── Auth check (only thing that still touches account SDK) ──────────
+  // ── Auth check (only thing that still touches the supabase client) ──
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        const session = await account.getSession('current');
-        setUserId(session.userId);
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session) throw error ?? new Error('No session');
+        setUserId(data.session.user.id);
         setIsAuthenticated(true);
       } catch {
         setUserId(null);
@@ -89,12 +86,9 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     loadLocal();
   }, [userId]);
 
-  // ── Persist to local storage on every change ────────────────────────
   const persistLocally = useCallback(async (items: WatchlistItem[]) => {
     await localStorage.setWatchlist(items);
   }, []);
-
-  // ── Public API ──────────────────────────────────────────────────────
 
   const isInWatchlist = useCallback(
     (id: string) => watchlist.some(item => item.id === id),
@@ -106,7 +100,6 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setWatchlist(updated);
     await persistLocally(updated);
 
-    // Track the deletion for next sync
     await localStorage.addPendingChange({
       collection: 'watchlist',
       action: 'delete',
@@ -142,7 +135,6 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setWatchlist(updated);
     await persistLocally(updated);
 
-    // Track the change for next sync
     await localStorage.addPendingChange({
       collection: 'watchlist',
       action: 'upsert',
@@ -165,22 +157,13 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, []);
 
-  /**
-   * reloadFromLocal – Re-reads local storage into React state.
-   * Does NOT trigger any cloud sync.  Used by SyncManager after
-   * it has already pushed/pulled data via SyncEngine.
-   */
   const reloadFromLocal = useCallback(async () => {
     try {
-      // Re-hydrate auth state if missing (e.g. after new signup – session
-      // did not exist when the context first mounted).
       if (!userId) {
-        try {
-          const session = await account.getSession('current');
-          setUserId(session.userId);
+        const { data } = await supabase.auth.getSession();
+        if (data.session) {
+          setUserId(data.session.user.id);
           setIsAuthenticated(true);
-        } catch {
-          // Still no session – leave as unauthenticated
         }
       }
       const items = await localStorage.getWatchlist();
@@ -191,10 +174,6 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [userId]);
 
-  /**
-   * refreshWatchlist – Triggers a cloud sync for this collection,
-   * then reloads local storage into state.  Called by manual sync button.
-   */
   const refreshWatchlist = useCallback(async () => {
     if (!userId) {
       setWatchlist([]);
@@ -207,7 +186,6 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       console.log('[Watchlist] Syncing with cloud...');
       await syncEngine.syncCollection('watchlist');
 
-      // Reload from local storage after sync
       const items = await localStorage.getWatchlist();
       setWatchlist(items);
       console.log(`[Watchlist] Sync complete, ${items.length} items`);
@@ -237,8 +215,6 @@ export const WatchlistProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     </WatchlistContext.Provider>
   );
 };
-
-// ── Hook ───────────────────────────────────────────────────────────────
 
 export const useWatchlist = () => {
   const context = useContext(WatchlistContext);

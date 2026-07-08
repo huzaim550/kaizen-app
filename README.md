@@ -33,7 +33,7 @@
 ## Getting Started
 
 ### Prerequisites
-- Node.js (v18+)
+- Node.js (Latest) — use nvm to install the recommended Node version
 - Expo CLI (`npm install -g @expo/cli`)
 
 ### Installation
@@ -47,7 +47,7 @@ npx expo start -c
 ## Tech Stack
 - React Native + Expo
 - TypeScript
-- Appwrite (Backend)
+- Supabase (Backend)
 
 
 

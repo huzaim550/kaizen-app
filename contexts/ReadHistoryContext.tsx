@@ -2,14 +2,15 @@
  * ReadHistoryContext – LOCAL-FIRST
  *
  * All reads/writes go to AsyncStorage via localStorage.ts.
- * NO direct Appwrite calls.  Cloud sync is handled by SyncEngine.
+ * NO direct Supabase calls except reading the current session for
+ * userId.  Cloud sync is handled by SyncEngine.
  *
  * The public API is identical to the old version so that no screen
  * components need to change.
  */
 
 import React, { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from 'react';
-import { account } from '../lib/appwrite';
+import { supabase } from '../lib/supabase';
 import localStorage from '../lib/localStorage';
 import syncEngine from '../lib/syncEngine';
 import { showErrorAlert } from '../components/CustomAlert';
@@ -24,7 +25,7 @@ export interface ReadHistoryItem {
   page?: number;           // current page number (1-based)
   totalPages?: number;     // total pages in chapter
   readAt: number;          // timestamp
-  documentId?: string;     // Appwrite document id (populated after sync)
+  documentId?: string;     // Supabase row id (populated after sync)
 }
 
 interface ReadHistoryContextValue {
@@ -38,21 +39,14 @@ interface ReadHistoryContextValue {
   getChaptersForManga: (mangaId: string) => ReadHistoryItem[];
   getLastReadChapter: (mangaId: string) => ReadHistoryItem | null;
   refreshHistory: () => Promise<void>;
-  /** Re-read local storage into state without triggering cloud sync */
   reloadFromLocal: () => Promise<void>;
   cleanupDuplicateDocuments: (mangaId: string, chapter: string) => Promise<void>;
   cleanupAllUserDuplicates: () => Promise<void>;
 }
 
-// ── Context ────────────────────────────────────────────────────────────
-
 const ReadHistoryContext = createContext<ReadHistoryContextValue | undefined>(undefined);
 
-// ── Helpers ────────────────────────────────────────────────────────────
-
 const sortHistory = (items: ReadHistoryItem[]) => [...items].sort((a, b) => b.readAt - a.readAt);
-
-// ── Provider ───────────────────────────────────────────────────────────
 
 export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [history, setHistory] = useState<ReadHistoryItem[]>([]);
@@ -68,8 +62,9 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        const session = await account.getSession('current');
-        setUserId(session.userId);
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session) throw error ?? new Error('No session');
+        setUserId(data.session.user.id);
         setIsAuthenticated(true);
       } catch {
         setUserId(null);
@@ -101,12 +96,9 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
     loadLocal();
   }, [userId]);
 
-  // ── Persist helper ──────────────────────────────────────────────────
   const persistLocally = useCallback(async (items: ReadHistoryItem[]) => {
     await localStorage.setReadHistory(items);
   }, []);
-
-  // ── Public API ──────────────────────────────────────────────────────
 
   const addToHistory = useCallback(async (
     item: Omit<ReadHistoryItem, 'readAt' | 'documentId'> & { readAt?: number },
@@ -130,7 +122,6 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
       ? { ...existing, ...item, readAt, page, totalPages }
       : { ...item, readAt, page, totalPages };
 
-    // Update local state
     setHistory(prev => {
       const idx = prev.findIndex(entry => entry.id === item.id && entry.chapter === item.chapter);
       let updated: ReadHistoryItem[];
@@ -141,12 +132,10 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
         updated = [...prev, updatedEntry];
       }
       const sorted = sortHistory(updated);
-      // Persist asynchronously
       persistLocally(sorted);
       return sorted;
     });
 
-    // Track for next sync
     const key = `${item.id}_${item.chapter}`;
     await localStorage.addPendingChange({
       collection: 'readHistory',
@@ -178,7 +167,6 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, [userId, persistLocally]);
 
   const clearHistory = useCallback(async () => {
-    // Track all items as pending deletes
     for (const item of historyRef.current) {
       const key = `${item.id}_${item.chapter}`;
       await localStorage.addPendingChange({
@@ -202,22 +190,13 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return sortHistory(chapters)[0];
   }, []);
 
-  /**
-   * reloadFromLocal – Re-reads local storage into React state.
-   * Does NOT trigger any cloud sync.  Used by SyncManager after
-   * it has already pushed/pulled data via SyncEngine.
-   */
   const reloadFromLocal = useCallback(async () => {
     try {
-      // Re-hydrate auth state if missing (e.g. after new signup – session
-      // did not exist when the context first mounted).
       if (!userId) {
-        try {
-          const session = await account.getSession('current');
-          setUserId(session.userId);
+        const { data } = await supabase.auth.getSession();
+        if (data.session) {
+          setUserId(data.session.user.id);
           setIsAuthenticated(true);
-        } catch {
-          // Still no session – leave as unauthenticated
         }
       }
       const items = await localStorage.getReadHistory();
@@ -229,12 +208,11 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
   }, [userId]);
 
   const refreshHistory = useCallback(async () => {
-    // Re-check auth
-    try {
-      const session = await account.getSession('current');
-      setUserId(session.userId);
+    const { data } = await supabase.auth.getSession();
+    if (data.session) {
+      setUserId(data.session.user.id);
       setIsAuthenticated(true);
-    } catch {
+    } else {
       setIsAuthenticated(false);
       setUserId(null);
       setHistory([]);
@@ -256,17 +234,12 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   }, []);
 
-  /**
-   * Cleanup functions are now no-ops locally.
-   * Deduplication happens during sync in SyncEngine.
-   */
-  const cleanupDuplicateDocuments = useCallback(async (_mangaId: string, _chapter: string) => {
-    // No-op: handled by SyncEngine
-  }, []);
+  // Dedup is now enforced structurally by the DB's UNIQUE constraint,
+  // so these remain no-ops — kept for API compatibility with screens.
+  const cleanupDuplicateDocuments = useCallback(async (_mangaId: string, _chapter: string) => {}, []);
 
   const cleanupAllUserDuplicates = useCallback(async () => {
-    // No-op: handled by SyncEngine
-    console.log('[ReadHistory] Local dedup not needed — handled by SyncEngine during sync');
+    console.log('[ReadHistory] Dedup not needed — enforced by DB unique constraint');
   }, []);
 
   const value = useMemo<ReadHistoryContextValue>(
@@ -294,8 +267,6 @@ export const ReadHistoryProvider: React.FC<{ children: React.ReactNode }> = ({ c
     </ReadHistoryContext.Provider>
   );
 };
-
-// ── Hook ───────────────────────────────────────────────────────────────
 
 export const useReadHistory = () => {
   const ctx = useContext(ReadHistoryContext);

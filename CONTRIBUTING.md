@@ -34,14 +34,16 @@ Feel free to open an issue for any questions or discussions.
 ## 🛠️ Development Setup
 
 ### Environment Configuration
-Create a `.env` file with the following variables:
+Create a `.env` file with the following variables (Supabase):
 ```env
-APPWRITE_ENDPOINT=https://cloud.appwrite.io/v1
-APPWRITE_PROJECT_ID=your_project_id
-APPWRITE_PLATFORM_ID=your_platform_id
-APPWRITE_DATABASE_ID=your_database_id
-APPWRITE_WATCHLIST_COLLECTION_ID=your_collection_id
-APPWRITE_WATCHHISTORY_COLLECTION_ID=your_collection_id
+# Public keys used by Expo at build/runtime
+EXPO_PUBLIC_SUPABASE_URL=https://your-supabase-project.ref.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=your_anon_public_key
+
+# Optional (do NOT commit): service role key for server-side tasks
+SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
+
+# Google OAuth client for web/native sign-in
 GOOGLE_CLIENT_ID_WEB=your_google_client_id
 ```
 

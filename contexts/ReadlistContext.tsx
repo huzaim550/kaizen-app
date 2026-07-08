@@ -2,14 +2,15 @@
  * ReadlistContext – LOCAL-FIRST
  *
  * All reads/writes go to AsyncStorage via localStorage.ts.
- * NO direct Appwrite calls.  Cloud sync is handled by SyncEngine.
+ * NO direct Supabase calls except reading the current session for
+ * userId.  Cloud sync is handled by SyncEngine.
  *
  * The public API is identical to the old version so that no screen
  * components need to change.
  */
 
 import React, { createContext, useContext, useEffect, useMemo, useState, useCallback } from 'react';
-import { account } from '../lib/appwrite';
+import { supabase } from '../lib/supabase';
 import localStorage from '../lib/localStorage';
 import syncEngine from '../lib/syncEngine';
 import { showErrorAlert } from '../components/CustomAlert';
@@ -21,7 +22,7 @@ export interface ReadlistItem {
   title: string;          // display title
   thumbnailUrl?: string;  // cover image
   dateAdded: number;      // epoch ms
-  documentId?: string;    // Appwrite document id (populated after sync)
+  documentId?: string;    // Supabase row id (populated after sync)
 }
 
 interface ReadlistContextValue {
@@ -34,16 +35,11 @@ interface ReadlistContextValue {
   removeFromReadlist: (id: string) => Promise<void>;
   clearReadlist: () => Promise<void>;
   refreshReadlist: () => Promise<void>;
-  /** Re-read local storage into state without triggering cloud sync */
   reloadFromLocal: () => Promise<void>;
   sortReadlist: (by: 'recent' | 'name') => void;
 }
 
-// ── Context ────────────────────────────────────────────────────────────
-
 const ReadlistContext = createContext<ReadlistContextValue | undefined>(undefined);
-
-// ── Helpers ────────────────────────────────────────────────────────────
 
 const sortReadlistItems = (items: ReadlistItem[], by: 'recent' | 'name'): ReadlistItem[] => {
   const sorted = [...items];
@@ -54,8 +50,6 @@ const sortReadlistItems = (items: ReadlistItem[], by: 'recent' | 'name'): Readli
   }
   return sorted;
 };
-
-// ── Provider ───────────────────────────────────────────────────────────
 
 export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [readlist, setReadlist] = useState<ReadlistItem[]>([]);
@@ -68,8 +62,9 @@ export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     const checkAuth = async () => {
       try {
-        const session = await account.getSession('current');
-        setUserId(session.userId);
+        const { data, error } = await supabase.auth.getSession();
+        if (error || !data.session) throw error ?? new Error('No session');
+        setUserId(data.session.user.id);
         setIsAuthenticated(true);
       } catch {
         setUserId(null);
@@ -100,12 +95,9 @@ export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     loadLocal();
   }, [userId]);
 
-  // ── Persist helper ──────────────────────────────────────────────────
   const persistLocally = useCallback(async (items: ReadlistItem[]) => {
     await localStorage.setReadlist(items);
   }, []);
-
-  // ── Public API ──────────────────────────────────────────────────────
 
   const isInReadlist = useCallback(
     (id: string) => readlist.some(item => item.id === id),
@@ -158,7 +150,6 @@ export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [readlist, userId, persistLocally, isInReadlist, removeFromReadlist]);
 
   const clearReadlist = useCallback(async () => {
-    // Track all items as pending deletes
     for (const item of readlist) {
       await localStorage.addPendingChange({
         collection: 'readlist',
@@ -170,22 +161,13 @@ export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     await persistLocally([]);
   }, [readlist, persistLocally]);
 
-  /**
-   * reloadFromLocal – Re-reads local storage into React state.
-   * Does NOT trigger any cloud sync.  Used by SyncManager after
-   * it has already pushed/pulled data via SyncEngine.
-   */
   const reloadFromLocal = useCallback(async () => {
     try {
-      // Re-hydrate auth state if missing (e.g. after new signup – session
-      // did not exist when the context first mounted).
       if (!userId) {
-        try {
-          const session = await account.getSession('current');
-          setUserId(session.userId);
+        const { data } = await supabase.auth.getSession();
+        if (data.session) {
+          setUserId(data.session.user.id);
           setIsAuthenticated(true);
-        } catch {
-          // Still no session – leave as unauthenticated
         }
       }
       const items = await localStorage.getReadlist();
@@ -198,12 +180,11 @@ export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const refreshReadlist = useCallback(async () => {
     if (!userId) {
-      // Re-check auth
-      try {
-        const session = await account.getSession('current');
-        setUserId(session.userId);
+      const { data } = await supabase.auth.getSession();
+      if (data.session) {
+        setUserId(data.session.user.id);
         setIsAuthenticated(true);
-      } catch {
+      } else {
         setIsAuthenticated(false);
         setUserId(null);
         setReadlist([]);
@@ -249,8 +230,6 @@ export const ReadlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   return <ReadlistContext.Provider value={value}>{children}</ReadlistContext.Provider>;
 };
-
-// ── Hook ───────────────────────────────────────────────────────────────
 
 export const useReadlist = () => {
   const context = useContext(ReadlistContext);

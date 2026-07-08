@@ -21,7 +21,7 @@ import { useGlobalContext } from "../../context/GlobalProvider";
 import { styles } from "../../styles/more.styles";
 
 // Appwrite account service for user management
-import { account } from "../../lib/appwrite";
+import { supabase } from '../../lib/supabase';
 
 // Expo constants for app version and build info
 import Constants from 'expo-constants';
@@ -74,7 +74,7 @@ export default function More() {
   // Local state for modal visibility and form data
   const [showEditModal, setShowEditModal] = useState(false); // Profile edit modal state
   const [showAboutModal, setShowAboutModal] = useState(false); // About app modal state
-  const [username, setUsername] = useState(user?.name || 'User'); // Editable username
+  const [username, setUsername] = useState((user as any)?.user_metadata?.full_name || (user as any)?.user_metadata?.name || 'User'); // Editable username
   const [isLoading, setIsLoading] = useState(false); // Profile save loading state
 
   /**
@@ -128,7 +128,7 @@ export default function More() {
   // Update local state when user changes
   useEffect(() => {
     if (user) {
-      setUsername(user.name || 'User');
+      setUsername((user as any)?.user_metadata?.full_name || (user as any)?.user_metadata?.name || 'User');
     }
   }, [user]);
 
@@ -284,11 +284,13 @@ export default function More() {
   const saveProfile = async () => {
     setIsLoading(true);
     try {
-      // Update name in Appwrite
-      await account.updateName(username);
+      // Update name in Supabase
+      await supabase.auth.updateUser({ data: { full_name: username } });
       
       // Get updated user data
-      const updatedUser = await account.get();
+      const { data: updatedUserData, error: getUserError } = await supabase.auth.getUser();
+      if (getUserError) throw getUserError;
+      const updatedUser = updatedUserData?.user;
       
       // Update global user context
       if (setUser) {

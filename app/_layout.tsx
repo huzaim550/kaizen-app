@@ -34,8 +34,8 @@ import Constants from 'expo-constants';
 // URL polyfill for React Native environment compatibility
 import 'react-native-url-polyfill/auto';
 
-// Appwrite client and authentication service initialization
-import { client, authService } from '../lib/appwrite';
+// Auth client and authentication service initialization (Supabase)
+import { supabase as client, authService } from '../lib/supabase';
 
 // Global context provider for user authentication and app state
 import GlobalProvider from '../context/GlobalProvider';
@@ -123,7 +123,7 @@ export default function RootLayout() {
         // Reset the navigator to ensure we're starting fresh
         router.setParams({});
         
-        console.log('Appwrite client initialized in _layout');
+        console.log('Auth client initialized in _layout');
         
         // Configure system UI to match app background exactly
         await SystemUI.setBackgroundColorAsync(Colors.dark.background);

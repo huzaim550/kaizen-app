@@ -7,7 +7,14 @@
 
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import { messagingService } from './appwrite';
+let messagingService: any;
+try {
+  // Optional Appwrite messaging integration (legacy). If lib/appwrite is not present, skip.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  messagingService = require('./appwrite').messagingService;
+} catch {
+  messagingService = null;
+}
 import Constants from 'expo-constants';
 
 // Get Provider ID from environment configuration
