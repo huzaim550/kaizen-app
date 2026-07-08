@@ -24,7 +24,7 @@ export default {
     },
     android: {
       package: 'com.serenebrew.kaizen',
-      googleServicesFile: './google-services.json',
+      // googleServicesFile: './google-services.json', // TODO: re-enable once you download the real file from Firebase Console (needed for push notifications only)
       adaptiveIcon: {
         foregroundImage: './assets/images/adaptive-icon.png',
         backgroundColor: '#161622'
@@ -61,7 +61,7 @@ export default {
     },
     plugins: [
       'expo-router',
-      './plugins/withGoogleServices',
+      'expo-asset',
       [
         'expo-system-ui',
         {
@@ -84,26 +84,14 @@ export default {
           icon: './assets/images/icon.png',
           color: '#161622',
           sounds: [],
-          android: {
-            useNextNotificationsApi: true,
-            googleServicesFile: './google-services.json',
-          }
+          // android: {
+          //   useNextNotificationsApi: true,
+          //   googleServicesFile: './google-services.json', // TODO: re-enable once you download the real file from Firebase Console
+          // }
         }
       ]
     ],
     extra: {
-      appwriteProjectId: process.env.APPWRITE_PROJECT_ID,
-      appwriteEndpoint: process.env.APPWRITE_ENDPOINT,
-      appwriteGoogleVerifyFunctionId: process.env.APPWRITE_GOOGLE_VERIFY_FUNCTION_ID,
-      appwriteProviderId: process.env.APPWRITE_PROVIDER_ID,
-      googleClientIdWeb: process.env.GOOGLE_CLIENT_ID_WEB,
-      googleClientIdAndroid: process.env.GOOGLE_CLIENT_ID_ANDROID,
-      googleClientIdIos: process.env.GOOGLE_CLIENT_ID_IOS,
-      appwriteDatabaseId: process.env.APPWRITE_DATABASE_ID,
-      appwriteWatchlistCollectionId: process.env.APPWRITE_WATCHLIST_COLLECTION_ID,
-      appwriteWatchHistoryCollectionId: process.env.APPWRITE_WATCHHISTORY_COLLECTION_ID,
-      appwriteReadHistoryCollectionId: process.env.APPWRITE_READHISTORY_COLLECTION_ID,
-      appwriteReadlistCollectionId: process.env.APPWRITE_READLIST_COLLECTION_ID,
       eas: {
         projectId: process.env.EAS_PROJECT_ID
       },
@@ -113,14 +101,13 @@ export default {
     experiments: {
       typedRoutes: true
     },
-    // Add development specific configuration
     development: {
       developmentClient: true
     },
     runtimeVersion: {
       policy: "sdkVersion"
     },
-    updates: {
+    updates: process.env.APP_ENV === 'development' ? { enabled: false } : {
       url: "https://u.expo.dev/" + process.env.EAS_PROJECT_ID
     }
   }
