@@ -283,6 +283,12 @@ function showUpdateAlert(latestVersion: string, currentVersion: string): void {
  * @param showNoUpdateMessage - Optional flag to show message when no update available
  */
 export async function checkForUpdates(showNoUpdateMessage: boolean = false): Promise<void> {
+  // Skip update checks in development to avoid network/OTA failures while running locally
+  const isDevelopment = (Constants as any)?.expoConfig?.extra?.isDevelopment === true || process.env.APP_ENV === 'development' || process.env.NODE_ENV === 'development';
+  if (isDevelopment) {
+    console.log('Skipping update checks in development mode');
+    return;
+  }
   // Prevent multiple simultaneous checks
   if (isCheckingForUpdates) {
     console.log('Update check already in progress, skipping...');
