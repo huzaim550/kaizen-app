@@ -27,7 +27,31 @@ Dashboard → **Authentication → Sign In / Providers → Email**:
 - **Confirm email**: **ON** ✅
 - Minimum password length: 6 (or higher if you like)
 
-## 3. Put the 6-digit code in the email templates
+## 3. Set up custom SMTP (required before editing templates)
+
+Supabase does not allow customizing email templates on its built-in mailer —
+you must connect your own SMTP first. **Resend** is free (3,000 emails/month)
+and takes ~10 minutes:
+
+1. Sign up at https://resend.com → **Domains → Add Domain** → `manzaronline.site`.
+2. Add the DNS records Resend shows you in **Cloudflare → DNS** (set them to
+   **DNS only** / grey cloud, not proxied) → click **Verify** in Resend.
+3. Resend → **API Keys → Create API Key** → copy the `re_...` key.
+4. Supabase → **Authentication → Emails → SMTP Settings** → enable Custom SMTP:
+
+   | Field | Value |
+   |---|---|
+   | Sender email | `noreply@manzaronline.site` |
+   | Sender name | `Manzar` |
+   | Host | `smtp.resend.com` |
+   | Port | `465` |
+   | Username | `resend` |
+   | Password | the `re_...` API key |
+
+5. **Authentication → Rate Limits** → raise "Rate limit for sending emails"
+   from the default 2/hour to e.g. 30–100/hour.
+
+## 4. Put the 6-digit code in the email templates
 
 Dashboard → **Authentication → Emails → Templates**.
 
@@ -51,10 +75,6 @@ By default Supabase sends a *link*; the app expects a *code*. Edit these two tem
 <p>The code expires in 1 hour. If you didn't request this, ignore this email.</p>
 ```
 
-> Note: Supabase's built-in email service is fine for testing but has a low
-> rate limit (a few emails/hour). Before launching, connect a real SMTP
-> provider under **Authentication → Emails → SMTP Settings** (e.g. Resend,
-> Brevo, or Amazon SES — Resend's free tier is the easiest).
 
 ---
 
