@@ -2,9 +2,9 @@ import 'dotenv/config';
 
 export default {
   expo: {
-    name: 'kaizen-app',
+    name: 'Manzar',
     slug: 'kaizen-app',
-    version: '3.2.1',
+    version: '4.0.0',
     orientation: 'portrait',
     icon: './assets/images/splash-icon.png',
     scheme: 'kaizen',
@@ -52,12 +52,6 @@ export default {
           category: ["BROWSABLE", "DEFAULT"]
         }
       ]
-    },
-    splash: {
-      image: './assets/images/splash-img.png',
-      resizeMode: 'contain',
-      backgroundColor: '#161622',
-      imageWidth: 500
     },
     plugins: [
       'expo-router',

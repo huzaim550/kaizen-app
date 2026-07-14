@@ -5,7 +5,7 @@ import React, { createContext, useState, useContext, useEffect, useRef } from 'r
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // Expo file system utilities for download management and file operations
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 // Expo media library for saving downloads to device gallery
 import * as MediaLibrary from 'expo-media-library';
@@ -259,7 +259,9 @@ export const DownloadsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     // Set notification handler for background behavior
     Notifications.setNotificationHandler({
       handleNotification: async () => ({
-        shouldShowAlert: true,      // Show alert when app is open
+        shouldShowAlert: true,      // Show alert when app is open (deprecated alias)
+        shouldShowBanner: true,     // Show notification banner
+        shouldShowList: true,       // Show in notification list
         shouldPlaySound: false,     // Silent notifications for downloads
         shouldSetBadge: false,      // No badge count updates
       }),
@@ -369,7 +371,7 @@ export const DownloadsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Update downloads in AsyncStorage whenever they change
   useEffect(() => {
     // Debounce the storage update to avoid frequent I/O operations
-    let saveTimeout: NodeJS.Timeout | undefined;
+    let saveTimeout: ReturnType<typeof setTimeout> | undefined;
     
     const saveDownloads = async () => {
       try {
@@ -504,7 +506,7 @@ export const DownloadsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   // Update a download's status using requestAnimationFrame to prevent UI blocking
   const updateDownloadStatus = (id: string, status: DownloadItem['status'], progress?: number, size?: number) => {
     // Throttle the UI updates for download status
-    let updateThrottleTimeout: NodeJS.Timeout | undefined;
+    let updateThrottleTimeout: ReturnType<typeof setTimeout> | undefined;
     
     // Use requestAnimationFrame to ensure UI updates don't block the main thread
     if (updateThrottleTimeout) {

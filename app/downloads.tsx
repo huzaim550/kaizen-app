@@ -24,7 +24,7 @@ import { useDownloads } from '../contexts/DownloadsContext';
 import { showCustomAlert, showErrorAlert, showConfirmAlert } from '../components/CustomAlert';
 
 // Expo file system utilities for file operations
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 // Date formatting utilities for displaying timestamps
 import { formatDistanceToNow, format } from 'date-fns';

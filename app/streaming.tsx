@@ -17,7 +17,8 @@ import {
   useWindowDimensions
 } from 'react-native';
 
-import { Video, ResizeMode } from 'expo-av';
+import { VideoView, useVideoPlayer } from 'expo-video';
+import { useEventListener } from 'expo';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
@@ -111,9 +112,9 @@ export default function StreamingPage() {
 
   const { episodes, currentEpisodeIndex, loading, error, streamingUrl, referrerHeader } = streamState;
   
-  // Video player state management
-  const videoRef = useRef<Video | null>(null); // Reference to video player component
-  const [status, setStatus] = useState<any>({}); // Current playback status from Expo AV
+  // Video player state management (expo-video)
+  const [isPlaying, setIsPlaying] = useState(false); // Whether video is currently playing
+  const [showPoster, setShowPoster] = useState(true); // Poster overlay until first frame renders
   const [currentTime, setCurrentTime] = useState(0); // Current playback position (milliseconds)
   const [duration, setDuration] = useState(0); // Total video duration (milliseconds)
 
@@ -135,8 +136,8 @@ export default function StreamingPage() {
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
 
-  const bufferingTimeoutRef = useRef<NodeJS.Timeout | null>(null); // Timeout for buffering delay
-  const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null); // Timeout for auto-hiding controls
+  const bufferingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // Timeout for buffering delay
+  const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null); // Timeout for auto-hiding controls
   const hasCreatedInitialEntryRef = useRef(false); // Whether initial watch entry was created
   const isCreatingInitialEntryRef = useRef(false); // Lock to prevent concurrent initial entry creation
 
@@ -155,6 +156,83 @@ export default function StreamingPage() {
   // Ref for tracking significant position changes
   const lastSavedPositionRef = useRef<number>(0);
 
+  // Refs mirroring playback state so timers/listeners always read fresh values (milliseconds)
+  const currentTimeRef = useRef(0);
+  const durationRef = useRef(0);
+
+  // expo-video player instance; source is attached once the streaming URL is fetched
+  const player = useVideoPlayer(null, (p) => {
+    p.timeUpdateEventInterval = 0.5;
+  });
+
+  // Attach/replace the video source when the streaming URL becomes available
+  useEffect(() => {
+    if (!streamingUrl) return;
+    setShowPoster(true);
+    player
+      .replaceAsync({
+        uri: streamingUrl,
+        headers: referrerHeader ? { Referer: referrerHeader } : undefined
+      })
+      .then(() => {
+        player.playbackRate = selectedSpeed;
+      })
+      .catch((err: unknown) => console.error('Error loading video source:', err));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamingUrl, referrerHeader, player]);
+
+  // Playback status: buffering indicator, duration, and playback errors
+  useEventListener(player, 'statusChange', ({ status: playerStatus, error: playerError }) => {
+    handleBufferingState(playerStatus === 'loading');
+    if (playerStatus === 'readyToPlay' && player.duration > 0) {
+      const durationMs = player.duration * 1000;
+      durationRef.current = durationMs;
+      setDuration(durationMs);
+    }
+    if (playerStatus === 'error') {
+      console.error('Video playback error:', playerError);
+      patchStreamState({ error: 'Failed to play this episode. Please try again.' });
+    }
+  });
+
+  useEventListener(player, 'playingChange', ({ isPlaying: nowPlaying }) => {
+    setIsPlaying(nowPlaying);
+    // Save on pause/stop after significant playback
+    const pos = currentTimeRef.current;
+    if (!nowPlaying && pos > 30000 && Math.abs(pos - lastSavedPositionRef.current) > 10000) {
+      lastSavedPositionRef.current = pos;
+      savePlaybackPosition();
+    }
+  });
+
+  useEventListener(player, 'timeUpdate', ({ currentTime: timeSec }) => {
+    const positionMs = timeSec * 1000;
+    currentTimeRef.current = positionMs;
+    if (!seeking) {
+      setCurrentTime(positionMs);
+    }
+    if (player.duration > 0) {
+      const durationMs = player.duration * 1000;
+      if (durationMs !== durationRef.current) {
+        durationRef.current = durationMs;
+        setDuration(durationMs);
+      }
+      // Create initial watch history entry once real duration is known
+      if (!hasCreatedInitialEntryRef.current) {
+        createInitialWatchEntry();
+      }
+    }
+    // Save on significant position changes (like seeking or after long pause)
+    if (Math.abs(positionMs - lastSavedPositionRef.current) > 30000 && positionMs > 10000) {
+      lastSavedPositionRef.current = positionMs;
+      savePlaybackPosition();
+    }
+  });
+
+  useEventListener(player, 'playToEnd', () => {
+    savePlaybackPosition(true); // Force save on completion
+  });
+
   /**
    * Skip Backward Function
    * 
@@ -163,11 +241,12 @@ export default function StreamingPage() {
    * Shows buffering indicator during seek operation.
    */
   // Skip backward 10 seconds
-  const skipBackward = async () => {
-    if (videoRef.current && status.isLoaded) {
-      const newPosition = Math.max(0, currentTime - 10000);
-      patchPlayerUi({ showBufferingLoader: true }); // Show buffering immediately for user actions
-      await videoRef.current.setPositionAsync(newPosition);
+  const skipBackward = () => {
+    if (durationRef.current > 0) {
+      const newPosition = Math.max(0, currentTimeRef.current - 10000);
+      player.currentTime = newPosition / 1000;
+      currentTimeRef.current = newPosition;
+      setCurrentTime(newPosition);
     }
   };
 
@@ -179,11 +258,12 @@ export default function StreamingPage() {
    * Shows buffering indicator during seek operation.
    */
   // Skip forward 10 seconds
-  const skipForward = async () => {
-    if (videoRef.current && status.isLoaded) {
-      const newPosition = Math.min(duration, currentTime + 10000);
-      patchPlayerUi({ showBufferingLoader: true }); // Show buffering immediately for user actions
-      await videoRef.current.setPositionAsync(newPosition);
+  const skipForward = () => {
+    if (durationRef.current > 0) {
+      const newPosition = Math.min(durationRef.current, currentTimeRef.current + 10000);
+      player.currentTime = newPosition / 1000;
+      currentTimeRef.current = newPosition;
+      setCurrentTime(newPosition);
     }
   };
 
@@ -561,9 +641,9 @@ export default function StreamingPage() {
           "Do you want to continue where you left off?",
           async () => {
             // Resume
-            if (videoRef.current) {
-              await videoRef.current.setPositionAsync(position);
-            }
+            player.currentTime = position / 1000;
+            currentTimeRef.current = position;
+            setCurrentTime(position);
           },
           undefined // Start Over (default behavior - do nothing)
         );
@@ -595,33 +675,33 @@ export default function StreamingPage() {
         return;
       }
       
+      // Read from refs so timers/listeners always see the latest position
+      const positionMs = currentTimeRef.current;
+      const durationMs = durationRef.current;
+
       // Validate that video has actually loaded with real duration (not 1ms placeholder)
       // Minimum threshold of 1000ms (1 second) ensures video data is valid
-      if (currentTime > 0 && duration > 1000) {
+      if (positionMs > 0 && durationMs > 1000) {
         // Update timestamp for all successful saves
         lastSaveTimeRef.current = now;
-        // Update the watch history locally
-        // Lower the threshold to consider watched if at least 5% of the episode is watched
-        // This ensures more consistent history recording
-        const watchedThreshold = duration * 0.05;
-        
+
         // Always add to history with current position, even if below threshold
         // This allows tracking progress from the beginning
         await addToHistory({
-          id: id as string, 
+          id: id as string,
           episodeNumber: episode as string,
           audioType: audioType as 'sub' | 'dub',
           englishName: title as string || 'Unknown Anime',
           thumbnailUrl: thumbnail as string || '',
-          position: Math.floor(currentTime), // Convert to integer (milliseconds)
-          duration: Math.floor(duration)     // Convert to integer (milliseconds)
+          position: Math.floor(positionMs), // Convert to integer (milliseconds)
+          duration: Math.floor(durationMs)  // Convert to integer (milliseconds)
         });
-        
+
         // Update the last saved position reference
-        lastSavedPositionRef.current = currentTime;
-        
+        lastSavedPositionRef.current = positionMs;
+
         // Log that we've saved watch history (for debugging)
-        console.log(`Saved watch history: ${id}, ep ${episode}, position: ${Math.floor(currentTime)}ms / ${Math.floor(duration)}ms`);
+        console.log(`Saved watch history: ${id}, ep ${episode}, position: ${Math.floor(positionMs)}ms / ${Math.floor(durationMs)}ms`);
       }
     } catch (err) {
       console.error('Error saving playback position:', err);
@@ -638,26 +718,26 @@ export default function StreamingPage() {
   const createInitialWatchEntry = async () => {
     // Prevent concurrent executions with ref-based lock
     // Also validate that video has actually loaded with real duration (not 1ms placeholder)
-    if (hasCreatedInitialEntryRef.current || isCreatingInitialEntryRef.current || !duration || duration <= 1000 || !id || !episode) return;
-    
+    if (hasCreatedInitialEntryRef.current || isCreatingInitialEntryRef.current || durationRef.current <= 1000 || !id || !episode) return;
+
     // Set lock immediately to prevent race conditions
     isCreatingInitialEntryRef.current = true;
-    
+
     try {
       console.log(`Creating initial watch history entry for: ${id}, ep ${episode}`);
-      
+
       await addToHistory({
-        id: id as string, 
+        id: id as string,
         episodeNumber: episode as string,
         audioType: audioType as 'sub' | 'dub',
         englishName: title as string || 'Unknown Anime',
         thumbnailUrl: thumbnail as string || '',
-        position: Math.max(0, Math.floor(currentTime)), // Start from current position (could be resume point)
-        duration: Math.floor(duration)
+        position: Math.max(0, Math.floor(currentTimeRef.current)), // Start from current position (could be resume point)
+        duration: Math.floor(durationRef.current)
       });
-      
-  hasCreatedInitialEntryRef.current = true;
-      lastSavedPositionRef.current = currentTime;
+
+      hasCreatedInitialEntryRef.current = true;
+      lastSavedPositionRef.current = currentTimeRef.current;
       
       console.log(`Initial watch history entry created: ${id}, ep ${episode}`);
     } catch (err) {
@@ -681,75 +761,17 @@ export default function StreamingPage() {
   };
 
   /**
-   * Playback Status Update Handler
-   * 
-   * Processes video playback status updates from Expo AV.
-   * Updates current time and duration state.
-   * Handles buffering state for smooth user experience.
-   * Triggers automatic save for significant progress changes.
-   * Handles video completion events for final progress save.
-   */
-  // Handle video playback status updates
-  const onPlaybackStatusUpdate = (status: any) => {
-    setStatus(status);
-    
-    if (status.isLoaded) {
-      setCurrentTime(status.positionMillis);
-      setDuration(status.durationMillis);
-      
-      // Handle buffering state - use smart buffering with delay
-      if (status.isBuffering !== undefined) {
-        handleBufferingState(status.isBuffering);
-      }
-      
-      // Create initial watch history entry when playback starts and duration is available
-  if (status.durationMillis > 0 && !hasCreatedInitialEntryRef.current) {
-        createInitialWatchEntry();
-      }
-      
-      // Save on video completion
-      const isPlaybackFinished = status.isLoaded && 'didJustFinish' in status && status.didJustFinish === true;
-      
-      // Save on significant position changes (like seeking or after long pause)
-      const currentPos = status.positionMillis || 0;
-      const positionDifference = Math.abs(currentPos - lastSavedPositionRef.current);
-      const significantPositionChange = positionDifference > 30000; // 30 seconds difference
-      
-      // Save on pause/stop after significant playback
-      const hasStoppedAfterProgress = !status.isPlaying && currentPos > 30000 && positionDifference > 10000;
-      
-      if (isPlaybackFinished) {
-        console.log("Saving watch history due to video completion");
-        savePlaybackPosition(true); // Force save on completion
-      } else if (significantPositionChange && currentPos > 10000) {
-        console.log("Saving watch history due to significant position change");
-        lastSavedPositionRef.current = currentPos;
-        savePlaybackPosition(); // Regular save for position changes
-      } else if (hasStoppedAfterProgress) {
-        console.log("Saving watch history due to pause after progress");
-        lastSavedPositionRef.current = currentPos;
-        savePlaybackPosition(); // Regular save for pause
-      }
-    } else {
-      // If video is not loaded, it might be buffering
-      handleBufferingState(true);
-    }
-  };
-
-  /**
    * Play/Pause Toggle Function
    * 
    * Toggles video playback state between playing and paused.
    * Uses Expo AV's async play/pause methods for smooth control.
    */
   // Toggle play/pause
-  const togglePlayPause = async () => {
-    if (videoRef.current) {
-      if (status.isPlaying) {
-        await videoRef.current.pauseAsync();
-      } else {
-        await videoRef.current.playAsync();
-      }
+  const togglePlayPause = () => {
+    if (player.playing) {
+      player.pause();
+    } else {
+      player.play();
     }
   };
 
@@ -762,18 +784,17 @@ export default function StreamingPage() {
    * 
    * @param value - Target position in milliseconds
    */
-  // Handle video seeking
-  const handleSeek = async (value: number) => {
-    if (videoRef.current) {
-      patchPlayerUi({ seeking: true, showBufferingLoader: true }); // Show buffering immediately for user actions
-      try {
-        await videoRef.current.setPositionAsync(value);
-      } catch (err) {
-        console.error('Error seeking video:', err);
-      } finally {
-        patchPlayerUi({ seeking: false });
-        // Note: buffering state will be updated by onPlaybackStatusUpdate
-      }
+  // Handle video seeking (when user releases the slider)
+  const handleSeek = (value: number) => {
+    try {
+      player.currentTime = value / 1000;
+      currentTimeRef.current = value;
+      setCurrentTime(value);
+    } catch (err) {
+      console.error('Error seeking video:', err);
+    } finally {
+      patchPlayerUi({ seeking: false });
+      // Note: buffering state will be updated by the statusChange listener
     }
   };
 
@@ -800,13 +821,11 @@ export default function StreamingPage() {
    * @param speed - Target playback speed multiplier
    */
   // Change playback speed
-  const changePlaybackSpeed = async (speed: PlaybackSpeed) => {
+  const changePlaybackSpeed = (speed: PlaybackSpeed) => {
     try {
-      if (videoRef.current) {
-        await videoRef.current.setRateAsync(speed, true);
-        setSelectedSpeed(speed);
-        patchPlayerUi({ showSpeedModal: false });
-      }
+      player.playbackRate = speed;
+      setSelectedSpeed(speed);
+      patchPlayerUi({ showSpeedModal: false });
     } catch (err) {
       console.error('Error changing playback speed:', err);
       showErrorAlert('Error', 'Failed to change playback speed');
@@ -1064,33 +1083,23 @@ export default function StreamingPage() {
           <View style={styles.playerContainer}>
             {streamingUrl ? (
               <>
-                {/* Expo AV Video component with custom controls disabled */}
-                <Video
-                  ref={videoRef}
-                  source={{
-                    uri: streamingUrl,
-                    headers: referrerHeader ? { Referer: referrerHeader } : undefined
-                  }}
-                  rate={selectedSpeed}
-                  shouldPlay={false}
-                  isLooping={false}
-                  resizeMode={ResizeMode.CONTAIN}
+                {/* expo-video player with custom controls */}
+                <VideoView
+                  player={player}
                   style={styles.video}
-                  onPlaybackStatusUpdate={(status) => {
-                    // First, call the original handler to update state
-                    onPlaybackStatusUpdate(status);
-                    
-                    // Then check specifically if video has just finished
-                    if (status.isLoaded && 'didJustFinish' in status && status.didJustFinish && duration > 0) {
-                      // Save watch history when video completes
-                      savePlaybackPosition(true); // Force save on completion
-                    }
-                  }}
-                  useNativeControls={false}
-                  posterSource={{ uri: getThumbnailUrl(thumbnail as string) }}
-                  usePoster={true}
-                  posterStyle={styles.poster}
+                  contentFit="contain"
+                  nativeControls={false}
+                  allowsFullscreen={false}
+                  onFirstFrameRender={() => setShowPoster(false)}
                 />
+
+                {/* Poster overlay shown until the first video frame renders */}
+                {showPoster && thumbnail ? (
+                  <Image
+                    source={{ uri: getThumbnailUrl(thumbnail as string) }}
+                    style={[styles.poster, { position: 'absolute', top: 0, left: 0 }]}
+                  />
+                ) : null}
                 
                 {/* Buffering loader overlay - integrated into the video player */}
                 {showBufferingLoader && (
@@ -1160,10 +1169,10 @@ export default function StreamingPage() {
                           style={styles.playPauseIcon} 
                           onPress={togglePlayPause}
                         >
-                          <MaterialCommunityIcons 
-                            name={status.isPlaying ? "pause" : "play"} 
-                            size={42} 
-                            color="white" 
+                          <MaterialCommunityIcons
+                            name={isPlaying ? "pause" : "play"}
+                            size={42}
+                            color="white"
                           />
                         </TouchableOpacity>
                         
@@ -1208,7 +1217,8 @@ export default function StreamingPage() {
                           style={styles.progressSlider}
                           minimumValue={0}
                           maximumValue={duration || 1}
-                          value={seeking ? currentTime : (status.positionMillis || 0)}
+                          value={currentTime}
+                          onSlidingStart={() => patchPlayerUi({ seeking: true })}
                           onValueChange={handleSeeking}
                           onSlidingComplete={handleSeek}
                           minimumTrackTintColor={Colors.dark.buttonBackground}
@@ -1225,10 +1235,10 @@ export default function StreamingPage() {
                           style={styles.controlButton} 
                           onPress={togglePlayPause}
                         >
-                          <MaterialCommunityIcons 
-                            name={status.isPlaying ? "pause" : "play"} 
-                            size={24} 
-                            color="white" 
+                          <MaterialCommunityIcons
+                            name={isPlaying ? "pause" : "play"}
+                            size={24}
+                            color="white"
                           />
                         </TouchableOpacity>
                         

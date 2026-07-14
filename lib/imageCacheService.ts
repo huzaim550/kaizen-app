@@ -14,7 +14,7 @@
  * FileSystem.cacheDirectory which is managed by the OS.
  */
 
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 const MAX_CACHE_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
 const MAX_CACHE_SIZE_MB = 300; // 300MB limit

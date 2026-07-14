@@ -5,8 +5,8 @@ import { useLocalSearchParams, useRouter, useFocusEffect } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { GestureHandlerRootView, PinchGestureHandler, PinchGestureHandlerGestureEvent, TapGestureHandler, TapGestureHandlerGestureEvent, PanGestureHandler, PanGestureHandlerGestureEvent } from 'react-native-gesture-handler';
-import Animated, { useAnimatedGestureHandler, useAnimatedStyle, useSharedValue, withSpring, withTiming, runOnJS } from 'react-native-reanimated';
+import { GestureHandlerRootView, Gesture, GestureDetector } from 'react-native-gesture-handler';
+import Animated, { useAnimatedStyle, useSharedValue, withSpring, withTiming, runOnJS } from 'react-native-reanimated';
 
 import Colors from '../constants/Colors';
 import { styles } from '../styles/manga-reader.styles';
@@ -46,7 +46,7 @@ export default function MangaReaderPage() {
   const [isZoomed, setIsZoomed] = useState(false);
   const [imageReferer, setImageReferer] = useState('');
   const aspectRatiosRef = useRef<{ [key: number]: number }>({});
-  const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSentPageRef = useRef<number | null>(null);
 
   const { addToHistory } = useReadHistory();
@@ -296,7 +296,6 @@ export default function MangaReaderPage() {
   const translateY = useSharedValue(0);
   const savedTranslateX = useSharedValue(0);
   const savedTranslateY = useSharedValue(0);
-  const doubleTapRef = useRef(null);
 
   // Update zoom state
   const updateZoomState = useCallback((zoomed: boolean) => {
@@ -304,8 +303,9 @@ export default function MangaReaderPage() {
   }, []);
 
   // Handle double tap to zoom
-  const onDoubleTap = useAnimatedGestureHandler<TapGestureHandlerGestureEvent>({
-    onEnd: () => {
+  const doubleTapGesture = Gesture.Tap()
+    .numberOfTaps(2)
+    .onEnd(() => {
       if (scale.value > 1) {
         // Zoom out
         scale.value = withTiming(1, { duration: 250 });
@@ -321,19 +321,18 @@ export default function MangaReaderPage() {
         savedScale.value = 2;
         runOnJS(updateZoomState)(true);
       }
-    },
-  });
+    });
 
   // Pinch gesture for zoom
-  const pinchGesture = useAnimatedGestureHandler<PinchGestureHandlerGestureEvent>({
-    onStart: () => {
+  const pinchGesture = Gesture.Pinch()
+    .onStart(() => {
       savedScale.value = scale.value;
-    },
-    onActive: (event) => {
+    })
+    .onUpdate((event) => {
       const newScale = savedScale.value * event.scale;
       scale.value = Math.min(Math.max(newScale, 0.5), 4);
-    },
-    onEnd: () => {
+    })
+    .onEnd(() => {
       if (scale.value < 1) {
         scale.value = withSpring(1, { damping: 15, stiffness: 150 });
         translateX.value = withSpring(0, { damping: 15, stiffness: 150 });
@@ -351,16 +350,18 @@ export default function MangaReaderPage() {
         const isZoomedNow = scale.value > 1;
         runOnJS(updateZoomState)(isZoomedNow);
       }
-    },
-  });
+    });
 
   // Pan gesture for moving around when zoomed
-  const panGesture = useAnimatedGestureHandler<PanGestureHandlerGestureEvent>({
-    onStart: () => {
+  const panGesture = Gesture.Pan()
+    .enabled(isZoomed)
+    .minPointers(1)
+    .maxPointers(1)
+    .onStart(() => {
       savedTranslateX.value = translateX.value;
       savedTranslateY.value = translateY.value;
-    },
-    onActive: (event) => {
+    })
+    .onUpdate((event) => {
       if (scale.value > 1) {
         // Calculate proper bounds to prevent content from escaping the frame
         // The content grows by (scale - 1) on each side when zoomed
@@ -374,8 +375,8 @@ export default function MangaReaderPage() {
         translateX.value = Math.min(Math.max(newTranslateX, -maxTranslateX), maxTranslateX);
         translateY.value = Math.min(Math.max(newTranslateY, -maxTranslateY), maxTranslateY);
       }
-    },
-    onEnd: () => {
+    })
+    .onEnd(() => {
       if (scale.value <= 1) {
         translateX.value = withSpring(0, { damping: 15, stiffness: 150 });
         translateY.value = withSpring(0, { damping: 15, stiffness: 150 });
@@ -385,8 +386,10 @@ export default function MangaReaderPage() {
         savedTranslateX.value = translateX.value;
         savedTranslateY.value = translateY.value;
       }
-    },
-  });
+    });
+
+  // Double-tap, pinch, and pan work together on the same content
+  const composedGesture = Gesture.Simultaneous(doubleTapGesture, pinchGesture, panGesture);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [
@@ -516,43 +519,26 @@ export default function MangaReaderPage() {
         </View>
 
         {/* Vertical scrolling manga pages with document-wide zoom */}
-        <TapGestureHandler
-          ref={doubleTapRef}
-          onGestureEvent={onDoubleTap}
-          numberOfTaps={2}
-        >
-          <Animated.View style={{ flex: 1 }}>
-            <PanGestureHandler 
-              onGestureEvent={panGesture} 
-              enabled={isZoomed}
-              minPointers={1}
-              maxPointers={1}
-            >
-              <Animated.View style={{ flex: 1 }}>
-                <PinchGestureHandler onGestureEvent={pinchGesture}>
-                  <Animated.View style={[{ flex: 1 }, animatedStyle]}>
-                    <FlatList
-                      data={pageData}
-                      renderItem={renderPage}
-                      keyExtractor={(item) => `page-${item.index}`}
-                      showsVerticalScrollIndicator={false}
-                      contentContainerStyle={styles.scrollContainer}
-                      onViewableItemsChanged={onViewableItemsChanged}
-                      viewabilityConfig={{
-                        itemVisiblePercentThreshold: 50,
-                      }}
-                      initialNumToRender={3}
-                      maxToRenderPerBatch={2}
-                      windowSize={7}
-                      updateCellsBatchingPeriod={100}
-                      scrollEnabled={!isZoomed}
-                    />
-                  </Animated.View>
-                </PinchGestureHandler>
-              </Animated.View>
-            </PanGestureHandler>
+        <GestureDetector gesture={composedGesture}>
+          <Animated.View style={[{ flex: 1 }, animatedStyle]}>
+            <FlatList
+              data={pageData}
+              renderItem={renderPage}
+              keyExtractor={(item) => `page-${item.index}`}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.scrollContainer}
+              onViewableItemsChanged={onViewableItemsChanged}
+              viewabilityConfig={{
+                itemVisiblePercentThreshold: 50,
+              }}
+              initialNumToRender={3}
+              maxToRenderPerBatch={2}
+              windowSize={7}
+              updateCellsBatchingPeriod={100}
+              scrollEnabled={!isZoomed}
+            />
           </Animated.View>
-        </TapGestureHandler>
+        </GestureDetector>
       </SafeAreaView>
     </GestureHandlerRootView>
   );
