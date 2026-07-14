@@ -2,15 +2,8 @@
 import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from "react";
 
 // Supabase authentication service + client
-import { authService, supabase } from '../lib/supabase';
+import { authService } from '../lib/supabase';
 import type { User } from '@supabase/supabase-js';
-
-// React Native and Expo utilities for user interaction and authentication
-import * as Google from 'expo-auth-session/providers/google';
-import { makeRedirectUri } from 'expo-auth-session';
-
-// Custom alert components for dark-themed alerts
-import { showErrorAlert } from '../components/CustomAlert';
 
 // Notification service for push notifications
 import { notificationService } from '../lib/notificationService';
@@ -21,48 +14,26 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // Sync engine for local-first architecture
 import syncEngine from '../lib/syncEngine';
 
-/**
- * Password-based authentication - Custom login system
- * All users are stored in the 'profiles' table in Supabase
- */
-interface PasswordAuthInfo {
-  email: string;
-  password?: string;
-}
-
-/*
- * ── Commented out OTP information structure ──────────────────
- * Original OTP interface for reference. Keeping for future use.
- */
-
-/*
-interface OTPInfo {
-  email: string;
-  expiresAt: Date;
-  name?: string;
-}
-
-const OTP_EXPIRY_MINUTES = 10;
-*/
-
 interface GlobalContextType {
   isLogged: boolean;
   setIsLogged: (value: boolean) => void;
   user: User | null;
   setUser: (user: User | null) => void;
   loading: boolean;
-  // Custom password-based auth methods
-  signUp: (email: string, password: string, username: string) => Promise<{ user: User | null }>;
+  /** Email/password sign up. When needsVerification is true the UI must route to the OTP screen. */
+  signUp: (email: string, password: string, username: string) => Promise<{ user: User | null; needsVerification: boolean }>;
   signIn: (email: string, password: string) => Promise<{ user: User | null }>;
-  // Commented out methods
-  // signUpOTP: (email: string, name: string) => Promise<OTPInfo>;
-  // signInOTP: (email: string) => Promise<OTPInfo>;
-  // signInWithGoogle: () => Promise<void>;
+  /** Verify the 6-digit signup code and log the user in. */
+  verifySignupOtp: (email: string, code: string) => Promise<{ user: User | null }>;
+  /** Re-send the signup confirmation code. */
+  resendSignupOtp: (email: string) => Promise<void>;
+  /** Start password recovery (emails a 6-digit code). */
+  requestPasswordReset: (email: string) => Promise<void>;
+  /** Verify the recovery code (creates a session, but does NOT flip isLogged yet). */
+  verifyRecoveryOtp: (email: string, code: string) => Promise<void>;
+  /** Set the new password after a verified recovery code, then log the user in. */
+  completePasswordReset: (newPassword: string) => Promise<{ user: User | null }>;
   logout: () => Promise<void>;
-  // sendOTP: (email: string, name?: string) => Promise<OTPInfo>;
-  // verifyOTP: (code: string) => Promise<void>;
-  // otpInfo: OTPInfo | null;
-  // setOtpInfo: (info: OTPInfo | null) => void;
 }
 
 const GlobalContext = createContext<GlobalContextType | undefined>(undefined);
@@ -83,35 +54,9 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
   const [isLogged, setIsLogged] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  // const [otpInfo, setOtpInfo] = useState<OTPInfo | null>(null);
 
-  /*
-   * ── Commented out Google OAuth Configuration ─────────────────
-   * Original Google OAuth setup. Keeping for future use.
-   */
-
-  /*
-  const googleClientIdWeb = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB as string;
-  const googleClientIdAndroid = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID as string;
-  const googleClientIdIos = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS as string;
-
-  if (!googleClientIdWeb || !googleClientIdAndroid || !googleClientIdIos) {
-    console.error("Missing Google Client ID configuration in .env");
-  }
-
-  const redirectUri = makeRedirectUri({
-    scheme: 'kaizen',
-    path: 'auth/callback',
-  });
-  console.log("Using Redirect URI:", redirectUri);
-
-  const [request, response, promptAsync] = Google.useAuthRequest({
-    webClientId: googleClientIdWeb,
-    androidClientId: googleClientIdAndroid,
-    iosClientId: googleClientIdIos,
-    scopes: ['profile', 'email'],
-  });
-  */
+  const userStateUpdateInProgress = useRef(false);
+  const initialAuthCheckCompleted = useRef(false);
 
   // ── Initial auth check ────────────────────────────────────────────────
   useEffect(() => {
@@ -126,72 +71,6 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   }, [isLogged, user]);
 
-  /*
-   * ── Commented out Google OAuth response handler ───────────────────
-   * Original Google auth response handling. Keeping for future use.
-   */
-
-  /*
-  const userStateUpdateInProgress = useRef(false);
-
-  useEffect(() => {
-    const handleGoogleResponse = async () => {
-      if (response?.type === 'success') {
-        setLoading(true);
-        const { authentication } = response;
-        if (authentication?.idToken) {
-          console.log('Google Auth Success - Received ID Token.');
-          try {
-            userStateUpdateInProgress.current = true;
-
-            const { user: supaUser } = await authService.signInWithGoogleIdToken(authentication.idToken);
-
-            if (supaUser) {
-              console.log('Supabase session created. User:', supaUser.id);
-              setUser(supaUser);
-              setIsLogged(true);
-              console.log('GlobalProvider: setIsLogged(true) called.');
-
-              notificationService.registerDevice(supaUser.id).catch(err => {
-                console.error('Failed to register device for notifications:', err);
-              });
-
-              console.log('Google sign-in complete, SyncManager will handle data sync');
-            } else {
-              throw new Error('Supabase session created, but failed to get user data.');
-            }
-          } catch (error) {
-            console.error('Error verifying token/creating session with Supabase:', error);
-            showErrorAlert('Authentication Failed', error instanceof Error ? error.message : 'Could not sign in with Google.');
-            setUser(null);
-            setIsLogged(false);
-          } finally {
-            setLoading(false);
-            userStateUpdateInProgress.current = false;
-          }
-        } else {
-          console.warn('Google Auth Success but no ID Token received.');
-          showErrorAlert('Authentication Failed', 'Could not retrieve necessary information from Google.');
-          setLoading(false);
-        }
-      } else if (response?.type === 'error') {
-        console.error('Google Auth Error:', response.error);
-        showErrorAlert('Authentication Failed', response.error?.message || 'Google authentication failed.');
-        setLoading(false);
-      } else if (response?.type === 'cancel') {
-        console.log('Google Auth Cancelled by user.');
-        setLoading(false);
-      }
-    };
-
-    handleGoogleResponse();
-  }, [response]);
-  */
-
-  const userStateUpdateInProgress = useRef(false);
-
-  const initialAuthCheckCompleted = useRef(false);
-
   const checkAuth = async () => {
     if (initialAuthCheckCompleted.current) return;
 
@@ -203,7 +82,6 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         console.log(`Authentication valid, user: ${sessionUser.id}`);
         setUser(sessionUser);
         setIsLogged(true);
-        console.log('GlobalProvider: Authentication complete, user is logged in');
 
         notificationService.registerDevice(sessionUser.id).catch(err => {
           console.error('Failed to register device for notifications:', err);
@@ -223,30 +101,32 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
+  /** Mark the given user as logged in and kick off device registration. */
+  const completeLogin = (loggedInUser: User) => {
+    setUser(loggedInUser);
+    setIsLogged(true);
+    notificationService.registerDevice(loggedInUser.id).catch(err => {
+      console.error('Failed to register device for notifications:', err);
+    });
+  };
+
   /**
-   * Custom password-based sign up
-   * Creates user in Supabase Auth and saves profile to database
+   * Email/password sign up. With email confirmation enabled in Supabase,
+   * no session is returned yet — the caller must route to the OTP screen.
    */
   const signUp = async (email: string, password: string, username: string) => {
     setLoading(true);
     try {
       userStateUpdateInProgress.current = true;
 
-      const { user: newUser } = await authService.signUpWithPassword(email, password, username);
+      const { user: newUser, session, needsVerification } = await authService.signUpWithPassword(email, password, username);
 
-      if (!newUser) {
-        throw new Error('Sign up succeeded but no user was returned.');
+      if (!needsVerification && newUser && session) {
+        // Email confirmation disabled server-side: user is logged in immediately
+        completeLogin(newUser);
       }
 
-      setUser(newUser);
-      setIsLogged(true);
-
-      notificationService.registerDevice(newUser.id).catch(err => {
-        console.error('Failed to register device for notifications:', err);
-      });
-
-      console.log('Sign up complete, user profile saved to database');
-      return { user: newUser };
+      return { user: newUser, needsVerification };
     } catch (error) {
       console.error('Sign up error:', error);
       throw error;
@@ -256,9 +136,7 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  /**
-   * Custom password-based sign in
-   */
+  /** Email/password sign in. */
   const signIn = async (email: string, password: string) => {
     setLoading(true);
     try {
@@ -270,13 +148,7 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         throw new Error('Sign in succeeded but no user was returned.');
       }
 
-      setUser(authenticatedUser);
-      setIsLogged(true);
-
-      notificationService.registerDevice(authenticatedUser.id).catch(err => {
-        console.error('Failed to register device for notifications:', err);
-      });
-
+      completeLogin(authenticatedUser);
       console.log('Sign in complete, SyncManager will handle data sync');
       return { user: authenticatedUser };
     } catch (error) {
@@ -288,81 +160,23 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  /*
-   * ── Commented out OTP-based authentication methods ───────────────────
-   * Original OTP sign up, sign in, and verification. Keeping for future use.
-   */
-
-  /*
-  const signUp = async (email: string, name: string) => {
+  /** Verify the signup confirmation code; on success the user is logged in. */
+  const verifySignupOtp = async (email: string, code: string) => {
     setLoading(true);
     try {
-      await authService.sendOTP(email);
-
-      const expiresAt = new Date();
-      expiresAt.setMinutes(expiresAt.getMinutes() + OTP_EXPIRY_MINUTES);
-
-      const otpData: OTPInfo = { email, expiresAt, name };
-      setOtpInfo(otpData);
-      return otpData;
-    } catch (error) {
-      console.error('Signup error:', error);
-      throw error;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const sendOTP = async (email: string, name?: string) => {
-    setLoading(true);
-    try {
-      await authService.sendOTP(email);
-
-      const expiresAt = new Date();
-      expiresAt.setMinutes(expiresAt.getMinutes() + OTP_EXPIRY_MINUTES);
-
-      const otpData: OTPInfo = { email, expiresAt, name };
-      setOtpInfo(otpData);
-      return otpData;
-    } catch (error) {
-      console.error('Send OTP error:', error);
-      throw error;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const verifyOTP = async (code: string) => {
-    setLoading(true);
-    try {
-      if (!otpInfo) {
-        throw new Error('Missing OTP information. Please request a new verification code.');
-      }
-
-      const { email, name } = otpInfo;
-
       userStateUpdateInProgress.current = true;
 
-      const { user: verifiedUser } = await authService.verifyEmailToken(email, code, name);
+      const { user: verifiedUser } = await authService.verifySignupOtp(email, code);
 
       if (!verifiedUser) {
         throw new Error('Verification succeeded but no user was returned.');
       }
 
-      setUser(verifiedUser);
-
-      console.log('OTP verification successful, updating authentication state');
-      setIsLogged(true);
-
-      notificationService.registerDevice(verifiedUser.id).catch(err => {
-        console.error('Failed to register device for notifications:', err);
-      });
-
-      console.log('OTP verification complete, SyncManager will handle data sync');
-
-      setOtpInfo(null);
+      completeLogin(verifiedUser);
+      console.log('Signup verification complete');
+      return { user: verifiedUser };
     } catch (error) {
-      console.error('OTP verification error:', error);
+      console.error('Signup verification error:', error);
       throw error;
     } finally {
       setLoading(false);
@@ -370,36 +184,46 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  const signInOTP = async (email: string) => {
+  const resendSignupOtp = async (email: string) => {
+    await authService.resendSignupOtp(email);
+  };
+
+  const requestPasswordReset = async (email: string) => {
+    await authService.requestPasswordReset(email);
+  };
+
+  /**
+   * Verify the recovery code. This creates a Supabase session, but we
+   * intentionally do NOT flip isLogged yet — the auth layout would redirect
+   * away before the user can type their new password.
+   */
+  const verifyRecoveryOtp = async (email: string, code: string) => {
+    await authService.verifyRecoveryOtp(email, code);
+  };
+
+  /** Set the new password (requires a verified recovery session), then log in. */
+  const completePasswordReset = async (newPassword: string) => {
     setLoading(true);
     try {
-      await authService.sendOTP(email);
+      userStateUpdateInProgress.current = true;
 
-      const expiresAt = new Date();
-      expiresAt.setMinutes(expiresAt.getMinutes() + OTP_EXPIRY_MINUTES);
+      const { user: updatedUser } = await authService.updatePassword(newPassword);
 
-      const otpData: OTPInfo = { email, expiresAt };
-      setOtpInfo(otpData);
-      return otpData;
+      if (!updatedUser) {
+        throw new Error('Password update succeeded but no user was returned.');
+      }
+
+      completeLogin(updatedUser);
+      console.log('Password reset complete, user logged in');
+      return { user: updatedUser };
     } catch (error) {
-      console.error('Login error:', error);
+      console.error('Password reset error:', error);
       throw error;
     } finally {
       setLoading(false);
+      userStateUpdateInProgress.current = false;
     }
   };
-
-  const signInWithGoogle = async (): Promise<void> => {
-    setLoading(true);
-    try {
-      await promptAsync();
-    } catch (error) {
-      console.error('Error initiating Google prompt:', error);
-      showErrorAlert('Error', 'Could not start Google sign-in process.');
-      setLoading(false);
-    }
-  };
-  */
 
   const logout = async () => {
     setLoading(true);
@@ -477,13 +301,12 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         loading,
         signUp,
         signIn,
+        verifySignupOtp,
+        resendSignupOtp,
+        requestPasswordReset,
+        verifyRecoveryOtp,
+        completePasswordReset,
         logout,
-        // Commented out methods for future use
-        // signInWithGoogle,
-        // sendOTP,
-        // verifyOTP,
-        // otpInfo,
-        // setOtpInfo,
       }}
     >
       {children}

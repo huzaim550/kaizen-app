@@ -2,29 +2,25 @@ import { useState } from "react";
 import { Link, router } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { View, Text, ScrollView } from "react-native";
-import Colors from "../../constants/Colors";
 import { CustomButton, FormField, Loader } from "../../components";
 import { useGlobalContext } from "../../context/GlobalProvider";
 import { showErrorAlert } from "../../components/CustomAlert";
+import { AppAuthError } from "../../lib/supabase";
 import { styles } from "../../styles/sign-up.styles";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * SignUp Component
- * 
- * Custom email/password registration system
- * All users are stored in the Supabase profiles table
- * 
- * Features:
- * - Email/password registration
- * - Form validation for required fields
- * - Loading states for better UX
- * - Automatic navigation after successful registration
+ *
+ * Email/password registration. After sign-up the user verifies their email
+ * with a 6-digit code on the verify-otp screen before being logged in.
  */
 const SignUp = () => {
-  const { signUp, loading } = useGlobalContext();
+  const { signUp } = useGlobalContext();
 
   const [isSubmitting, setSubmitting] = useState(false);
-  
+
   const [form, setForm] = useState({
     username: "",
     email: "",
@@ -32,33 +28,53 @@ const SignUp = () => {
     confirmPassword: "",
   });
 
-  /**
-   * Handles email/password sign-up process
-   * Validates form fields and creates account
-   */
+  /** Validates form fields and creates the account. */
   const submit = async () => {
-    if (!form.email || !form.username || !form.password || !form.confirmPassword) {
-      showErrorAlert("Error", "Please fill in all fields");
+    const username = form.username.trim();
+    const email = form.email.trim();
+
+    if (!email || !username || !form.password || !form.confirmPassword) {
+      showErrorAlert("Missing information", "Please fill in all fields");
       return;
     }
 
-    if (form.password !== form.confirmPassword) {
-      showErrorAlert("Error", "Passwords do not match");
+    if (username.length < 3) {
+      showErrorAlert("Invalid username", "Username must be at least 3 characters");
+      return;
+    }
+
+    if (!EMAIL_REGEX.test(email)) {
+      showErrorAlert("Invalid email", "Please enter a valid email address");
       return;
     }
 
     if (form.password.length < 6) {
-      showErrorAlert("Error", "Password must be at least 6 characters");
+      showErrorAlert("Weak password", "Password must be at least 6 characters");
+      return;
+    }
+
+    if (form.password !== form.confirmPassword) {
+      showErrorAlert("Password mismatch", "Passwords do not match");
       return;
     }
 
     setSubmitting(true);
     try {
-      await signUp(form.email, form.password, form.username);
-      router.replace("/(tabs)/explore");
+      const { needsVerification } = await signUp(email, form.password, username);
+
+      if (needsVerification) {
+        // Email confirmation required: enter the 6-digit code from the email
+        router.push({ pathname: "/(auth)/verify-otp", params: { email } });
+      } else {
+        router.replace("/(tabs)/explore");
+      }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Failed to create account";
-      showErrorAlert("Error", message);
+      if (error instanceof AppAuthError && error.code === "user_exists") {
+        showErrorAlert("Account exists", error.message);
+      } else {
+        const message = error instanceof Error ? error.message : "Failed to create account";
+        showErrorAlert("Sign up failed", message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -66,8 +82,8 @@ const SignUp = () => {
 
   return (
     <SafeAreaView style={styles.container}>
-      <Loader isLoading={loading && isSubmitting} />
-      
+      <Loader isLoading={isSubmitting} />
+
       <ScrollView>
         <View style={styles.contentContainer}>
           <Text style={styles.title}>

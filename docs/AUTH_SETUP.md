@@ -1,0 +1,72 @@
+# Manzar Auth Setup (Supabase)
+
+The app uses **email + password** accounts. A **6-digit email code (OTP)** is used in two places:
+
+1. **Signup verification** — after creating an account, the user types the code to activate it.
+2. **Password reset** — "Forgot password?" emails a code; after verifying it the user sets a new password.
+
+For this to work you must do the three steps below in the Supabase Dashboard **once**.
+
+---
+
+## 1. Run the database migration
+
+Dashboard → **SQL Editor** → New query → paste the contents of
+[`supabase_migrations_auth_v2.sql`](../supabase_migrations_auth_v2.sql) → **Run**.
+
+This:
+- creates profiles **automatically** via a trigger whenever someone signs up
+  (fixes the old bug where profile creation silently failed),
+- adds an INSERT policy on `profiles`,
+- backfills profiles for existing users.
+
+## 2. Turn on email confirmation
+
+Dashboard → **Authentication → Sign In / Providers → Email**:
+
+- **Confirm email**: **ON** ✅
+- Minimum password length: 6 (or higher if you like)
+
+## 3. Put the 6-digit code in the email templates
+
+Dashboard → **Authentication → Emails → Templates**.
+
+By default Supabase sends a *link*; the app expects a *code*. Edit these two templates so the body contains `{{ .Token }}` (that variable renders the 6-digit code):
+
+**Confirm signup** — replace the body with something like:
+
+```html
+<h2>Welcome to Manzar!</h2>
+<p>Enter this code in the app to verify your email:</p>
+<h1 style="letter-spacing: 4px;">{{ .Token }}</h1>
+<p>The code expires in 1 hour. If you didn't create an account, ignore this email.</p>
+```
+
+**Reset password** — replace the body with something like:
+
+```html
+<h2>Reset your Manzar password</h2>
+<p>Enter this code in the app to continue:</p>
+<h1 style="letter-spacing: 4px;">{{ .Token }}</h1>
+<p>The code expires in 1 hour. If you didn't request this, ignore this email.</p>
+```
+
+> Note: Supabase's built-in email service is fine for testing but has a low
+> rate limit (a few emails/hour). Before launching, connect a real SMTP
+> provider under **Authentication → Emails → SMTP Settings** (e.g. Resend,
+> Brevo, or Amazon SES — Resend's free tier is the easiest).
+
+---
+
+## How the flows work in the app
+
+- **Sign up** (`app/(auth)/sign-up.tsx`) → `supabase.auth.signUp` → routed to
+  `verify-otp` screen → `verifyOtp({ type: 'signup' })` → logged in.
+- **Sign in** (`app/(auth)/sign-in.tsx`) → clear error messages; unverified
+  accounts get offered a fresh code.
+- **Forgot password** (`app/(auth)/forgot-password.tsx`) →
+  `resetPasswordForEmail` → `verifyOtp({ type: 'recovery' })` →
+  `auth.updateUser({ password })` → logged in.
+
+Profiles live in `public.profiles` and are created by the DB trigger — the
+app never inserts into that table directly.
