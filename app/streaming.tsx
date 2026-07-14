@@ -31,6 +31,7 @@ import { useDownloads } from '../contexts/DownloadsContext';
 import { useWatchHistory } from '../contexts/WatchHistoryContext';
 import { styles } from '../styles/streaming.styles';
 import { getReferrer, getThumbnailUrl } from '../lib/referrer';
+import { catalogApi, isCatalogId, slugFromCatalogId } from '../lib/catalogApi';
 
 /**
  * TypeScript Interfaces
@@ -97,6 +98,11 @@ export default function StreamingPage() {
   const params = useLocalSearchParams();
   const { id, audioType, episode, title, thumbnail } = params;
   const router = useRouter();
+
+  // Catalog (CDN) content has no sub/dub variants and movies have no episode number
+  const isCdnContent = isCatalogId(id as string);
+  const episodeDisplay = isCdnContent && episode === 'movie' ? '' : ` ${episode}`;
+  const audioLabel = isCdnContent ? '' : ` (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})`;
   
   const [streamState, patchStreamState] = useReducer(
     (state: StreamState, action: Partial<StreamState>) => ({ ...state, ...action }),
@@ -482,6 +488,39 @@ export default function StreamingPage() {
         return;
       }
 
+      // Self-hosted catalog content (movies/series on the CDN): resolve the
+      // video URL from Supabase instead of the anime API. No Referer needed.
+      if (isCatalogId(id as string)) {
+        try {
+          const resolved = await catalogApi.resolveStream(slugFromCatalogId(id as string), episode as string);
+
+          if (!resolved) {
+            throw new Error('Video not found in catalog');
+          }
+
+          patchStreamState({ streamingUrl: resolved.videoUrl, referrerHeader: '' });
+
+          if (resolved.episodeLabels.length > 0) {
+            const currentIndex = resolved.episodeLabels.findIndex((label) => label === episode);
+            patchStreamState({
+              episodes: resolved.episodeLabels,
+              currentEpisodeIndex: currentIndex >= 0 ? currentIndex : 0
+            });
+          } else {
+            patchStreamState({ episodes: [episode as string], currentEpisodeIndex: 0 });
+          }
+
+          handleBufferingState(true);
+          loadPlaybackPosition();
+        } catch (err) {
+          console.error('Error resolving catalog stream:', err);
+          patchStreamState({ error: 'Failed to load this video. Please try again.' });
+        } finally {
+          patchStreamState({ loading: false });
+        }
+        return;
+      }
+
       try {
         console.log(`Fetching streaming URL for anime ${id}, ${audioType}, episode ${episode}`);
         const referrer = await getReferrer();
@@ -858,7 +897,9 @@ export default function StreamingPage() {
       return;
     }
 
-    const episodeTitle = title ? `${title} - Episode ${episode} (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})` : `Episode ${episode} (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})`;
+    const episodeTitle = isCdnContent
+      ? `${title || 'Video'}${episodeDisplay}`
+      : (title ? `${title} - Episode ${episode}${audioLabel}` : `Episode ${episode}${audioLabel}`);
     
     showCustomAlert(
       'Choose Download Method',
@@ -904,7 +945,9 @@ export default function StreamingPage() {
       }
     }
 
-    const episodeTitle = title ? `${title} - Episode ${episode} (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})` : `Episode ${episode} (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})`;
+    const episodeTitle = isCdnContent
+      ? `${title || 'Video'}${episodeDisplay}`
+      : (title ? `${title} - Episode ${episode}${audioLabel}` : `Episode ${episode}${audioLabel}`);
     
     try {
       // Generate a unique ID for this download
@@ -943,7 +986,9 @@ export default function StreamingPage() {
       
       if (supported) {
         await Linking.openURL(streamingUrl!);
-        const episodeTitle = title ? `${title} - Episode ${episode} (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})` : `Episode ${episode} (${audioType === 'sub' ? 'Subbed' : 'Dubbed'})`;
+        const episodeTitle = isCdnContent
+      ? `${title || 'Video'}${episodeDisplay}`
+      : (title ? `${title} - Episode ${episode}${audioLabel}` : `Episode ${episode}${audioLabel}`);
         showSuccessAlert(
           'Browser Download Started', 
           `${episodeTitle} has been opened in your browser. You can manage the download from there.`
@@ -977,7 +1022,9 @@ export default function StreamingPage() {
   const shareVideo = async () => {
     try {
       await Share.share({
-        message: `Check out ${title ? title + ' - ' : ''}Episode ${episode} on Manzar!`,
+        message: isCdnContent
+          ? `Check out ${title || 'this'}${episodeDisplay} on Manzar!`
+          : `Check out ${title ? title + ' - ' : ''}Episode ${episode} on Manzar!`,
         url: streamingUrl || ''
       });
     } catch (err) {
@@ -1046,7 +1093,7 @@ export default function StreamingPage() {
             <MaterialCommunityIcons name="arrow-left" size={24} color={Colors.dark.text} />
           </TouchableOpacity>
           <Text style={styles.headerTitle} numberOfLines={1}>
-            {title ? `${title}` : 'Episode'} {episode}
+            {title ? `${title}` : 'Episode'}{episodeDisplay}
             {episodes.length > 1 && (
               <Text style={styles.episodeCounter}> ({currentEpisodeIndex + 1}/{episodes.length})</Text>
             )}
@@ -1122,7 +1169,9 @@ export default function StreamingPage() {
                         </TouchableOpacity>
                       )}
                       <Text style={styles.videoTitle} numberOfLines={1}>
-                        {title ? `${title} - ` : ''}Episode {episode} ({audioType === 'sub' ? 'Subbed' : 'Dubbed'})
+                        {isCdnContent
+                          ? `${title || 'Now playing'}${episodeDisplay}`
+                          : `${title ? `${title} - ` : ''}Episode ${episode}${audioLabel}`}
                       </Text>
                       {isFullscreen && (
                         <TouchableOpacity style={styles.topButton} onPress={shareVideo}>

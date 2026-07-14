@@ -26,9 +26,13 @@ import { styles } from "../../styles/explore.styles";
 // API utilities for fetching anime data
 import { animeApi, mangaApi } from "../../lib/api";
 
+// Self-hosted movies/series catalog (Supabase + CDN)
+import { catalogApi, cdnUrl } from "../../lib/catalogApi";
+
 // TypeScript interfaces for type safety
 import { AnimeItem } from "../../types/anime";
 import { MangaItem } from "../../types/manga";
+import { CatalogTitle } from "../../types/catalog";
 
 // Watchlist context for managing user's saved anime
 import { useWatchlist } from '../../contexts/WatchlistContext';
@@ -113,6 +117,10 @@ export default function Explore() {
   const [error, setError] = useState<string | null>(null);
   const [mangaLoading, setMangaLoading] = useState(true);
   const [mangaError, setMangaError] = useState<string | null>(null);
+
+  // Self-hosted movies/series catalog (sections stay hidden while empty)
+  const [movies, setMovies] = useState<CatalogTitle[]>([]);
+  const [series, setSeries] = useState<CatalogTitle[]>([]);
 
   // Extract watchlist functionality from context
   const { isInWatchlist, toggleWatchlist } = useWatchlist();
@@ -220,6 +228,25 @@ export default function Explore() {
     };
 
     fetchManga();
+  }, []);
+
+  // Fetch the self-hosted movies/series catalog. Failures are silent: the
+  // sections simply don't render until the catalog is set up and populated.
+  useEffect(() => {
+    const fetchCatalog = async () => {
+      try {
+        const [movieData, seriesData] = await Promise.all([
+          catalogApi.fetchLatestMovies(10),
+          catalogApi.fetchLatestSeries(10),
+        ]);
+        setMovies(movieData);
+        setSeries(seriesData);
+      } catch (err) {
+        console.warn('Catalog not available yet (movies/series sections hidden):', err);
+      }
+    };
+
+    fetchCatalog();
   }, []);
 
   /**
@@ -429,6 +456,60 @@ export default function Explore() {
     </TouchableOpacity>
   );
 
+  /** Card for self-hosted movies/series; opens the catalog details screen. */
+  const renderCatalogCard = (item: CatalogTitle, index: number, array: CatalogTitle[]) => (
+    <TouchableOpacity
+      key={`catalog-${item.id}`}
+      style={[styles.card, index === array.length - 1 ? styles.lastCard : null]}
+      onPress={() => router.push({ pathname: '/catalog-details', params: { slug: item.slug } })}
+    >
+      <View style={styles.posterPlaceholder}>
+        {item.poster_path ? (
+          <Image
+            source={{ uri: cdnUrl(item.poster_path) }}
+            style={styles.posterImage}
+            resizeMode="cover"
+          />
+        ) : (
+          <MaterialCommunityIcons
+            name={item.type === 'movie' ? 'movie-open' : 'television-classic'}
+            size={40}
+            color={Colors.dark.secondaryText}
+          />
+        )}
+      </View>
+      <Text style={styles.cardTitle} numberOfLines={2}>
+        {item.name}
+      </Text>
+    </TouchableOpacity>
+  );
+
+  /** Horizontal row for a catalog section; hidden entirely while empty. */
+  const renderCatalogSection = (label: string, items: CatalogTitle[]) => {
+    if (items.length === 0) return null;
+    return (
+      <View style={styles.section}>
+        <View style={styles.sectionHeader}>
+          <View style={styles.sectionTitleRow}>
+            <Text style={styles.sectionTitle}>{label}</Text>
+            <View style={styles.sectionTag}>
+              <Text style={styles.sectionTagText}>NEW</Text>
+            </View>
+          </View>
+        </View>
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.scrollContainer}
+          contentContainerStyle={styles.scrollContentContainer}
+        >
+          {items.map((item, index, array) => renderCatalogCard(item, index, array))}
+        </ScrollView>
+      </View>
+    );
+  };
+
   /**
    * Renders loading placeholder cards during data fetch
    * Maintains consistent layout while content is loading
@@ -591,6 +672,10 @@ export default function Explore() {
           </View>
         )}
       </View>
+
+      {/* Self-hosted Movies & Series Sections (hidden until catalog has content) */}
+      {renderCatalogSection('Movies', movies)}
+      {renderCatalogSection('Series', series)}
 
       {/* Manga Section */}
       <View style={styles.section}>
