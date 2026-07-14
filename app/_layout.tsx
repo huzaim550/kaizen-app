@@ -76,10 +76,10 @@ import Colors from '../constants/Colors';
 /**
  * OAuth Session Initialization
  * 
- * Critical setup for handling OAuth callbacks from Appwrite authentication.
+ * Critical setup for handling OAuth callbacks from Supabase authentication.
  * Ensures proper session completion when users return from external auth providers.
  */
-// Initialize web browser for OAuth sessions - critical for handling callbacks from Appwrite
+// Initialize web browser for OAuth sessions - critical for handling callbacks from Supabase
 WebBrowser.maybeCompleteAuthSession();
 
 /**
@@ -112,7 +112,7 @@ export default function RootLayout() {
    * 
    * Handles critical app startup tasks:
    * - Router parameter reset for clean navigation state
-   * - Appwrite client initialization
+   * - Supabase client initialization
    * - Splash screen management with proper timing
    * - Deep link listener setup and initial URL handling
    * - Error handling with user feedback
@@ -179,7 +179,7 @@ export default function RootLayout() {
    * Deep Link Handler
    * 
    * Processes incoming deep links for:
-   * - OAuth authentication callbacks from Appwrite
+   * - OAuth authentication callbacks from Supabase
    * - Direct navigation to specific app screens
    * - Session token handling and validation
    * - Immediate navigation to prevent "not found" flashes

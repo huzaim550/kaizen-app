@@ -587,7 +587,7 @@ export default function More() {
         {/* App information modal */}
         <MenuItem
           icon="information-outline"
-          text="About Kaizen"
+          text="About Manzar"
           onPress={handleShowAbout}
         />
         {/* GitHub repository link */}
@@ -630,7 +630,7 @@ export default function More() {
       </View>
 
       {/* App branding footer */}
-      <Text style={styles.brandText}>Kaizen by SereneBrew</Text>
+      <Text style={styles.brandText}>Manzar by SereneBrew</Text>
       
       {/* Profile Edit Modal */}
       <Modal
@@ -700,18 +700,18 @@ export default function More() {
                   resizeMode="cover"
                 />
               </TouchableOpacity>
-              <Text style={styles.aboutTitle}>Kaizen</Text>
+              <Text style={styles.aboutTitle}>Manzar</Text>
               <Text style={styles.aboutVersion}>Version {versionService.getCurrentVersion()}</Text>
             </View>
             
             {/* App description and history */}
             <Text style={styles.aboutDescription}>
-              Kaizen initially started as an anime streaming TUI app for Linux and Unix based systems. 
-              The success of that led to the making of Kaizen mobile app.
+              Manzar (formerly Kaizen) started as an anime streaming app and has grown into an
+              all-in-one home for movies, series and anime.
             </Text>
             
             <Text style={styles.aboutDescription}>
-              Enjoy your experience, and let Kaizen be your companion on your journey into the world of anime.
+              Enjoy your experience, and let Manzar be your companion for movies, series and anime.
             </Text>
             
             {/* Developer credits with GitHub links */}

@@ -977,7 +977,7 @@ export default function StreamingPage() {
   const shareVideo = async () => {
     try {
       await Share.share({
-        message: `Check out ${title ? title + ' - ' : ''}Episode ${episode} on Kaizen!`,
+        message: `Check out ${title ? title + ' - ' : ''}Episode ${episode} on Manzar!`,
         url: streamingUrl || ''
       });
     } catch (err) {

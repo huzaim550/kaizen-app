@@ -71,7 +71,7 @@ const SignUp = () => {
       <ScrollView>
         <View style={styles.contentContainer}>
           <Text style={styles.title}>
-            Sign Up to Kaizen
+            Sign Up to Manzar
           </Text>
 
           <FormField

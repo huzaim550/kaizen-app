@@ -322,7 +322,7 @@ export async function checkForUpdates(showNoUpdateMessage: boolean = false): Pro
       if (showNoUpdateMessage) {
         showCustomAlert(
           'No Updates',
-          'You are using the latest version of Kaizen!'
+          'You are using the latest version of Manzar!'
         );
       }
     }

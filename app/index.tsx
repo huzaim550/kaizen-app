@@ -65,19 +65,19 @@ const Welcome = () => {
         <View style={styles.content}>
           {/* App branding and visual identity */}
           <Image
-            source={require('../assets/images/splash-icon.png')}
+            source={require('../assets/images/logo-manzar.png')}
             style={styles.image}
             resizeMode="contain"
           />
-          
+
           {/* Main value proposition heading */}
           <View style={styles.textContainer}>
             <Text style={styles.heading}>
-              Watch anime{"\n"}
-              in peace{" "}
+              Movies, series & anime{"\n"}
+              all in one place
             </Text>
           </View>
-          
+
           {/* Supporting value proposition and benefits */}
           <Text style={styles.subtitle}>
             For Absolutely Free{"\n"}No Ads, No Limits
