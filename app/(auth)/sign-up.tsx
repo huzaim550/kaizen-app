@@ -3,7 +3,7 @@ import { Link, router } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { View, Text, ScrollView } from "react-native";
 import Colors from "../../constants/Colors";
-import { CustomButton, FormField, GoogleButton, Loader } from "../../components";
+import { CustomButton, FormField, Loader } from "../../components";
 import { useGlobalContext } from "../../context/GlobalProvider";
 import { showErrorAlert } from "../../components/CustomAlert";
 import { styles } from "../../styles/sign-up.styles";
@@ -11,119 +11,69 @@ import { styles } from "../../styles/sign-up.styles";
 /**
  * SignUp Component
  * 
- * Provides user registration interface with two methods:
- * 1. Google OAuth authentication (one-click sign up)
- * 2. Email/username-based registration (requires verification)
+ * Custom email/password registration system
+ * All users are stored in the Supabase profiles table
  * 
  * Features:
- * - Dual registration methods
+ * - Email/password registration
  * - Form validation for required fields
  * - Loading states for better UX
- * - Automatic navigation to OTP verification
+ * - Automatic navigation after successful registration
  */
 const SignUp = () => {
-  // Extract authentication methods and loading state from global context
-  const { signUp, signInWithGoogle, loading } = useGlobalContext();
+  const { signUp, loading } = useGlobalContext();
 
-  // Local state for managing form submission and loading states
-  const [isSubmitting, setSubmitting] = useState(false); // Email form submission state
-  const [isGoogleSubmitting, setGoogleSubmitting] = useState(false); // Google OAuth submission state
+  const [isSubmitting, setSubmitting] = useState(false);
   
-  // Form data state containing user registration information
   const [form, setForm] = useState({
-    username: "", // User's chosen username
-    email: "",    // User's email address for verification
+    username: "",
+    email: "",
+    password: "",
+    confirmPassword: "",
   });
 
   /**
-   * Handles Google OAuth sign-up process
-   * Prevents duplicate submissions and manages loading state
-   * Shows appropriate error messages if registration fails
-   */
-  const handleGoogleSignUp = async () => {
-    // Prevent duplicate submissions during loading
-    if (isGoogleSubmitting) return;
-    
-    setGoogleSubmitting(true);
-    try {
-      // Initiate Google OAuth flow for registration
-      await signInWithGoogle();
-      // Navigation will be handled by the deep link handler in _layout.tsx
-    } catch (error) {
-      // Log error for debugging
-      console.error('Google signup error:', error);
-      
-      // Extract meaningful error message for user display
-      const message = error instanceof Error ? error.message : "Failed to sign up with Google";
-      showErrorAlert("Authentication Failed", message);
-    } finally {
-      // Reset loading state regardless of success/failure
-      setGoogleSubmitting(false);
-    }
-  };
-
-  /**
-   * Handles email/username-based registration process
-   * Validates form fields and creates account with verification
-   * Navigates to OTP verification screen on success
+   * Handles email/password sign-up process
+   * Validates form fields and creates account
    */
   const submit = async () => {
-    // Validate that all required fields are filled
-    if (!form.email || !form.username) {
+    if (!form.email || !form.username || !form.password || !form.confirmPassword) {
       showErrorAlert("Error", "Please fill in all fields");
+      return;
+    }
+
+    if (form.password !== form.confirmPassword) {
+      showErrorAlert("Error", "Passwords do not match");
+      return;
+    }
+
+    if (form.password.length < 6) {
+      showErrorAlert("Error", "Password must be at least 6 characters");
       return;
     }
 
     setSubmitting(true);
     try {
-      // Create account and get OTP information
-      const otpData = await signUp(form.email, form.username);
-      
-      // Log OTP data for debugging purposes
-      console.log('OTP data received:', JSON.stringify(otpData));
-      
-      // Navigate to OTP verification page
-      router.navigate("/(auth)/verify-otp");
-      
+      await signUp(form.email, form.password, form.username);
+      router.replace("/(tabs)/explore");
     } catch (error) {
-      // Extract and display error message
       const message = error instanceof Error ? error.message : "Failed to create account";
       showErrorAlert("Error", message);
     } finally {
-      // Reset submission state
       setSubmitting(false);
     }
   };
 
   return (
-    // Safe area container to avoid notch/status bar overlap
     <SafeAreaView style={styles.container}>
-      {/* Loading overlay specifically for Google sign-up process */}
-      <Loader isLoading={loading && isGoogleSubmitting} />
+      <Loader isLoading={loading && isSubmitting} />
       
-      {/* Scrollable content for smaller screens */}
       <ScrollView>
         <View style={styles.contentContainer}>
-          {/* Main heading */}
           <Text style={styles.title}>
             Sign Up to Kaizen
           </Text>
 
-          {/* Google OAuth sign-up button */}
-          <GoogleButton
-            title={isGoogleSubmitting ? "Please wait..." : "Continue with Google"}
-            handlePress={handleGoogleSignUp}
-            containerStyles={styles.googleButton}
-          />
-
-          {/* Visual divider between registration methods */}
-          <View style={styles.divider}>
-            <View style={styles.dividerLine} />
-            <Text style={styles.dividerText}>or</Text>
-            <View style={styles.dividerLine} />
-          </View>
-
-          {/* Username input field */}
           <FormField
             title="Username"
             value={form.username}
@@ -131,7 +81,6 @@ const SignUp = () => {
             otherStyles={styles.fieldSpacing}
           />
 
-          {/* Email input field */}
           <FormField
             title="Email"
             value={form.email}
@@ -140,20 +89,29 @@ const SignUp = () => {
             keyboardType="email-address"
           />
 
-          {/* Informational text about email verification */}
-          <Text style={styles.infoText}>
-            We'll send a verification code to your email to complete signup.
-          </Text>
+          <FormField
+            title="Password"
+            value={form.password}
+            handleChangeText={(e) => setForm({ ...form, password: e })}
+            otherStyles={styles.fieldSpacing}
+            secureTextEntry
+          />
 
-          {/* Email sign-up submit button */}
+          <FormField
+            title="Confirm Password"
+            value={form.confirmPassword}
+            handleChangeText={(e) => setForm({ ...form, confirmPassword: e })}
+            otherStyles={styles.fieldSpacing}
+            secureTextEntry
+          />
+
           <CustomButton
-            title="Continue with Email"
+            title="Create Account"
             handlePress={submit}
             containerStyles={styles.button}
             isLoading={isSubmitting}
           />
 
-          {/* Footer with sign-in link for existing users */}
           <View style={styles.footer}>
             <Text style={styles.footerText}>
               Have an account already?

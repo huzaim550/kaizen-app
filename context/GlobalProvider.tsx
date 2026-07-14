@@ -22,22 +22,28 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import syncEngine from '../lib/syncEngine';
 
 /**
- * OTP information structure for email verification workflow.
- *
- * Unlike Appwrite (which handed back a userId/secret pair from
- * createEmailToken), Supabase's signInWithOtp() just triggers the email
- * send — verification only needs the email + the code the user types.
+ * Password-based authentication - Custom login system
+ * All users are stored in the 'profiles' table in Supabase
  */
-interface OTPInfo {
-  email: string;      // Email address where OTP was sent
-  expiresAt: Date;    // Approximate expiration, for the countdown UI only
-  name?: string;       // Optional name field for user registration
+interface PasswordAuthInfo {
+  email: string;
+  password?: string;
 }
 
-/** How long the countdown UI assumes the code is valid for.
- *  This must be <= your Supabase Dashboard -> Authentication -> Email ->
- *  "OTP Expiry" setting, or the UI will let users try after it's actually expired. */
+/*
+ * ── Commented out OTP information structure ──────────────────
+ * Original OTP interface for reference. Keeping for future use.
+ */
+
+/*
+interface OTPInfo {
+  email: string;
+  expiresAt: Date;
+  name?: string;
+}
+
 const OTP_EXPIRY_MINUTES = 10;
+*/
 
 interface GlobalContextType {
   isLogged: boolean;
@@ -45,14 +51,18 @@ interface GlobalContextType {
   user: User | null;
   setUser: (user: User | null) => void;
   loading: boolean;
-  signUp: (email: string, name: string) => Promise<OTPInfo>;
-  signIn: (email: string) => Promise<OTPInfo>;
-  signInWithGoogle: () => Promise<void>;
+  // Custom password-based auth methods
+  signUp: (email: string, password: string, username: string) => Promise<{ user: User | null }>;
+  signIn: (email: string, password: string) => Promise<{ user: User | null }>;
+  // Commented out methods
+  // signUpOTP: (email: string, name: string) => Promise<OTPInfo>;
+  // signInOTP: (email: string) => Promise<OTPInfo>;
+  // signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
-  sendOTP: (email: string, name?: string) => Promise<OTPInfo>;
-  verifyOTP: (code: string) => Promise<void>;
-  otpInfo: OTPInfo | null;
-  setOtpInfo: (info: OTPInfo | null) => void;
+  // sendOTP: (email: string, name?: string) => Promise<OTPInfo>;
+  // verifyOTP: (code: string) => Promise<void>;
+  // otpInfo: OTPInfo | null;
+  // setOtpInfo: (info: OTPInfo | null) => void;
 }
 
 const GlobalContext = createContext<GlobalContextType | undefined>(undefined);
@@ -73,14 +83,14 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
   const [isLogged, setIsLogged] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [otpInfo, setOtpInfo] = useState<OTPInfo | null>(null);
+  // const [otpInfo, setOtpInfo] = useState<OTPInfo | null>(null);
 
-  /**
-   * Google OAuth Configuration
-   *
-   * Same expo-auth-session flow as before. Client IDs now come straight
-   * from EXPO_PUBLIC_* env vars instead of app.config.ts `extra`.
+  /*
+   * ── Commented out Google OAuth Configuration ─────────────────
+   * Original Google OAuth setup. Keeping for future use.
    */
+
+  /*
   const googleClientIdWeb = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB as string;
   const googleClientIdAndroid = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID as string;
   const googleClientIdIos = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS as string;
@@ -101,6 +111,7 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     iosClientId: googleClientIdIos,
     scopes: ['profile', 'email'],
   });
+  */
 
   // ── Initial auth check ────────────────────────────────────────────────
   useEffect(() => {
@@ -115,7 +126,12 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   }, [isLogged, user]);
 
-  // ── Google OAuth response handler ───────────────────────────────────────
+  /*
+   * ── Commented out Google OAuth response handler ───────────────────
+   * Original Google auth response handling. Keeping for future use.
+   */
+
+  /*
   const userStateUpdateInProgress = useRef(false);
 
   useEffect(() => {
@@ -128,8 +144,6 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
           try {
             userStateUpdateInProgress.current = true;
 
-            // Supabase verifies the Google ID token itself — no custom
-            // backend function needed, unlike the Appwrite Function flow.
             const { user: supaUser } = await authService.signInWithGoogleIdToken(authentication.idToken);
 
             if (supaUser) {
@@ -172,6 +186,9 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
 
     handleGoogleResponse();
   }, [response]);
+  */
+
+  const userStateUpdateInProgress = useRef(false);
 
   const initialAuthCheckCompleted = useRef(false);
 
@@ -207,10 +224,76 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
   };
 
   /**
-   * signUp — sends the OTP and stashes the name for after verification.
-   * Supabase creates the user record on first signInWithOtp call, so
-   * "sign up" and "sign in" are functionally the same request here.
+   * Custom password-based sign up
+   * Creates user in Supabase Auth and saves profile to database
    */
+  const signUp = async (email: string, password: string, username: string) => {
+    setLoading(true);
+    try {
+      userStateUpdateInProgress.current = true;
+
+      const { user: newUser } = await authService.signUpWithPassword(email, password, username);
+
+      if (!newUser) {
+        throw new Error('Sign up succeeded but no user was returned.');
+      }
+
+      setUser(newUser);
+      setIsLogged(true);
+
+      notificationService.registerDevice(newUser.id).catch(err => {
+        console.error('Failed to register device for notifications:', err);
+      });
+
+      console.log('Sign up complete, user profile saved to database');
+      return { user: newUser };
+    } catch (error) {
+      console.error('Sign up error:', error);
+      throw error;
+    } finally {
+      setLoading(false);
+      userStateUpdateInProgress.current = false;
+    }
+  };
+
+  /**
+   * Custom password-based sign in
+   */
+  const signIn = async (email: string, password: string) => {
+    setLoading(true);
+    try {
+      userStateUpdateInProgress.current = true;
+
+      const { user: authenticatedUser } = await authService.signInWithPassword(email, password);
+
+      if (!authenticatedUser) {
+        throw new Error('Sign in succeeded but no user was returned.');
+      }
+
+      setUser(authenticatedUser);
+      setIsLogged(true);
+
+      notificationService.registerDevice(authenticatedUser.id).catch(err => {
+        console.error('Failed to register device for notifications:', err);
+      });
+
+      console.log('Sign in complete, SyncManager will handle data sync');
+      return { user: authenticatedUser };
+    } catch (error) {
+      console.error('Sign in error:', error);
+      throw error;
+    } finally {
+      setLoading(false);
+      userStateUpdateInProgress.current = false;
+    }
+  };
+
+  /*
+   * ── Commented out OTP-based authentication methods ───────────────────
+   * Original OTP sign up, sign in, and verification. Keeping for future use.
+   */
+
+  /*
   const signUp = async (email: string, name: string) => {
     setLoading(true);
     try {
@@ -287,7 +370,7 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     }
   };
 
-  const signIn = async (email: string) => {
+  const signInOTP = async (email: string) => {
     setLoading(true);
     try {
       await authService.sendOTP(email);
@@ -310,13 +393,13 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
     setLoading(true);
     try {
       await promptAsync();
-      // Result is handled by the useEffect hook monitoring `response`.
     } catch (error) {
       console.error('Error initiating Google prompt:', error);
       showErrorAlert('Error', 'Could not start Google sign-in process.');
       setLoading(false);
     }
   };
+  */
 
   const logout = async () => {
     setLoading(true);
@@ -394,12 +477,13 @@ const GlobalProvider = ({ children }: GlobalProviderProps) => {
         loading,
         signUp,
         signIn,
-        signInWithGoogle,
         logout,
-        sendOTP,
-        verifyOTP,
-        otpInfo,
-        setOtpInfo,
+        // Commented out methods for future use
+        // signInWithGoogle,
+        // sendOTP,
+        // verifyOTP,
+        // otpInfo,
+        // setOtpInfo,
       }}
     >
       {children}

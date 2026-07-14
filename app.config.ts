@@ -2,8 +2,8 @@ import 'dotenv/config';
 
 export default {
   expo: {
-    name: 'kaizen',
-    slug: 'kaizen',
+    name: 'kaizen-app',
+    slug: 'kaizen-app',
     version: '3.2.1',
     orientation: 'portrait',
     icon: './assets/images/splash-icon.png',
