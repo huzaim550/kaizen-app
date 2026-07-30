@@ -1,4 +1,4 @@
-<h1 align="center"> Kaizen - Manga Reader + Anime Streaming App </h1>
+<h1 align="center"> Kaizen - Movie + Tv Series + Anime Streaming App </h1>
 
 <div align="center">
   <img src="https://github.com/user-attachments/assets/491929ba-f857-4bb9-85c1-7a3ecd832231" width="400">
@@ -18,13 +18,13 @@
 
 ## Features
 
-- High-quality anime streaming
+- High-quality streaming
 - Advanced search functionality
 - Personal watchlist management
 - Watch history tracking
 - Offline downloads
 - Beautiful dark theme
-- Secure authentication
+- Secure authentication Via Supabase
 
 ## Important Notice
 
@@ -33,7 +33,7 @@
 ## Getting Started
 
 ### Prerequisites
-- Node.js (v18+)
+- Node.js (v26)
 - Expo CLI (`npm install -g @expo/cli`)
 
 ### Installation
@@ -47,9 +47,9 @@ npx expo start -c
 ## Tech Stack
 - React Native + Expo
 - TypeScript
-- Appwrite (Backend)
+- Supabase (Backend)
 
 
 
 ---
-<div align="center">Made with ❤️ for Anime Lovers</div>
+<div align="center">Made with ❤️ for Movie Lovers</div>
