@@ -14,6 +14,7 @@ app-example
 # environment variables
 .env*
 !.env.example
+cdn.env
 
 **.apk
 
@@ -29,3 +30,11 @@ build/
 
 
 .eslintrc.js
+# Local ignores
+node_modules
+.env
+cdn.env
+.expo
+*.pid
+expo-start*.log
+.claude
