@@ -1,55 +1,57 @@
-<h1 align="center"> Kaizen - Manga Reader + Anime Streaming App </h1>
+# Kaizen — Manga Reader & Anime Streaming
 
-<div align="center">
-  <img src="https://github.com/user-attachments/assets/491929ba-f857-4bb9-85c1-7a3ecd832231" width="400">
-</div>
+Kaizen is a React Native (Expo) app that aggregates streaming sources and a self-hosted catalog (Supabase + CDN). This repository contains the Expo app, server scripts, and docs to run and extend the project.
 
-## Screenshots
+Quick links:
+- docs/: operational guides (CDN, auth, content adding)
+- app/: Expo Router screens and UI
+- lib/: small platform-agnostic helpers (Supabase client, catalog helpers)
+- components/: shared UI components
+- scripts/: CLI utilities used by maintainers
 
-<!-- Add your app screenshots here -->
-<div align="center">
-  <img src="https://github.com/user-attachments/assets/d2de053f-6e43-46a8-9425-232e7d99f17c" width="630">
-  <br>
-  <br>
-  <img src="https://github.com/user-attachments/assets/a6bda381-4369-412e-b443-b9b3137d2291" width="200"> &nbsp 
-  <img src="https://github.com/user-attachments/assets/6f7098d2-fbcc-43fe-8a55-dcb89dd0d71a" width="200"> &nbsp
-  <img src="https://github.com/user-attachments/assets/128fc30b-4903-4dad-9c45-3d3d5abaaee6" width="200"> 
-</div>
+## Minimal quickstart
 
-## Features
+1. Copy .env.example -> .env and fill values (Supabase + CDN).
+2. Install dependencies: npm install
+3. Start Expo: npm run start (or npx expo start)
+4. To run on device/emulator: npm run android or npm run ios
 
-- High-quality anime streaming
-- Advanced search functionality
-- Personal watchlist management
-- Watch history tracking
-- Offline downloads
-- Beautiful dark theme
-- Secure authentication
+Environment variables (see .env.example):
+- EXPO_PUBLIC_SUPABASE_URL
+- EXPO_PUBLIC_SUPABASE_ANON_KEY
+- SUPABASE_SERVICE_ROLE_KEY (server scripts only)
+- EXPO_PUBLIC_CDN_URL
 
-## Important Notice
+## Development notes
 
-**Content Disclaimer**: This application aggregates publicly available anime content from third-party sources and APIs. We do not host, store, or control any media files on our servers. All content is sourced from publicly accessible services, and we act solely as a content aggregator. We are not responsible for the availability, quality, or legality of the content provided by these third-party services. Users are advised to ensure compliance with local laws and regulations regarding content consumption.
+- Code is TypeScript; run the editor's TS server for intellisense.
+- UI routes are under app/ using Expo Router conventions.
+- Server-side utilities (scripts/) require SUPABASE_SERVICE_ROLE_KEY and should be run from a secure environment.
 
-## Getting Started
+Important commands (package.json):
+- npm run start — start expo
+- npm run android / npm run ios — run on device
+- npm run lint — run linter
+- npm test — run tests
 
-### Prerequisites
-- Node.js (Latest) — use nvm to install the recommended Node version
-- Expo CLI (`npm install -g @expo/cli`)
+## What was cleaned (minimal cleanup)
+- Removed ephemeral files and logs (.expo, expo-*.pid, expo-start*.log, .claude)
+- Removed tracked node_modules (repo now ignores node_modules)
+- Added .gitignore entries and a .env.example
 
-### Installation
-```bash
-git clone https://github.com/serene-brew/kaizen-app.git
-cd kaizen-app
-npm install
-npx expo start -c
-```
+If anything important was removed accidentally, run: git checkout -- <path>
 
-## Tech Stack
-- React Native + Expo
-- TypeScript
-- Supabase (Backend)
+## Contributing
+- See CONTRIBUTING.md for contribution rules and development workflow.
+- Use docs/ for how to add catalog content, CDN setup, and auth configuration.
 
-
+## Where to start hacking
+- app/(tabs)/explore.tsx — home/explore flow
+- app/catalog-details.tsx & lib/catalogApi.ts — catalog and CDN integration
+- lib/supabase.ts — Supabase client bootstrap
 
 ---
-<div align="center">Made with ❤️ for Anime Lovers</div>
+
+If any further removals are desired (admin/, ads code, scripts), state which areas and the cleanup level (moderate/aggressive) and they will be pruned next.
+
+Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
