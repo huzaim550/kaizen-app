@@ -1,11 +1,56 @@
 # Adding movies & series to Manzar
 
-Two steps for every title: **upload the files** to Backblaze B2 (they're served
-via `cdn.manzaronline.site` — see [CDN_SETUP.md](CDN_SETUP.md)), then **insert a
-row** in Supabase so the app can show it.
+Prereqs (one-time): the CDN is set up ([CDN_SETUP.md](CDN_SETUP.md) — includes
+the rclone remote), and you ran `supabase_migrations_catalog.sql` in the
+Supabase SQL editor.
 
-Prereqs (one-time): the CDN is set up, and you ran
-`supabase_migrations_catalog.sql` in the Supabase SQL editor.
+## The easy way — Admin panel (recommended)
+
+A local web admin panel lives in `admin/` — completely separate from the app,
+nothing from it ships in the APK. One-time setup: add two lines to the
+repo-root `.env`:
+
+```bash
+SUPABASE_SERVICE_ROLE_KEY=...   # Supabase Dashboard → Project Settings → API keys → service_role
+TMDB_API_KEY=...                # free key: themoviedb.org → Settings → API (enables search + artwork)
+# — or, if TMDB signup is unavailable —
+OMDB_API_KEY=...                # free key emailed from omdbapi.com/apikey.aspx (no account needed);
+                                # IMDb data, movies + series, but no backdrop images
+```
+
+Then:
+
+```bash
+node admin/server.mjs           # → open http://localhost:5555
+```
+
+**Add title** tab: pick Movie/Series → search TMDB → click the poster → the
+name, overview, genres, rating, poster and backdrop are filled in for you →
+choose the video file(s) → **Upload & publish**. Episode names and durations
+for series are pulled from TMDB automatically.
+
+**Library** tab: see everything in the catalog, hide/publish titles, or delete
+them (optionally including their files on R2).
+
+> The panel binds to localhost only and has no login — it holds your
+> service-role key, so never expose the port to the internet.
+
+## The scriptable way — CLI
+
+Same flow as the panel, from the terminal (good for bulk/remote use):
+
+```bash
+node scripts/add-title.mjs movie  ./Inception.2010.1080p.mp4
+node scripts/add-title.mjs series ./BreakingBad/S01 --season 1
+```
+
+It searches TMDB using the filename, lets you confirm, uploads via rclone, and
+upserts the Supabase rows. Re-running is safe.
+
+## The manual way
+
+Everything below is what the tools above do under the hood — useful as a
+reference or if you prefer doing it by hand.
 
 ---
 
@@ -14,14 +59,14 @@ Prereqs (one-time): the CDN is set up, and you ran
 ### 1. Upload the files
 
 ```bash
-# video (MP4 / H.264 + AAC, +faststart — see CDN_SETUP.md Step 6)
-rclone copy ./video.mp4 b2:manzar-media/movies/inception-2010/ --progress
+# video (MP4 / H.264 + AAC, +faststart — see CDN_SETUP.md Step 5)
+rclone copy ./video.mp4 r2:manzar-media/movies/inception-2010/ --progress
 
 # poster (2:3 portrait, ~500x750) and backdrop (16:9, ~1280x720)
-rclone copy ./poster.jpg    b2:manzar-media/posters/   --progress
-rclone moveto b2:manzar-media/posters/poster.jpg b2:manzar-media/posters/inception-2010.jpg
-rclone copy ./backdrop.jpg  b2:manzar-media/backdrops/ --progress
-rclone moveto b2:manzar-media/backdrops/backdrop.jpg b2:manzar-media/backdrops/inception-2010.jpg
+rclone copy ./poster.jpg    r2:manzar-media/posters/   --progress
+rclone moveto r2:manzar-media/posters/poster.jpg r2:manzar-media/posters/inception-2010.jpg
+rclone copy ./backdrop.jpg  r2:manzar-media/backdrops/ --progress
+rclone moveto r2:manzar-media/backdrops/backdrop.jpg r2:manzar-media/backdrops/inception-2010.jpg
 ```
 
 ### 2. Insert the metadata (Supabase → SQL Editor)
@@ -49,9 +94,9 @@ Open the app → Explore → the **Movies** row shows it immediately.
 ### 1. Upload
 
 ```bash
-rclone copy ./S01/ b2:manzar-media/series/breaking-bad/s01/ --progress
+rclone copy ./S01/ r2:manzar-media/series/breaking-bad/s01/ --progress
 # files inside should be named e01.mp4, e02.mp4, ...
-rclone copy ./poster.jpg b2:manzar-media/posters/breaking-bad.jpg
+rclone copy ./poster.jpg r2:manzar-media/posters/breaking-bad.jpg
 ```
 
 ### 2. Insert

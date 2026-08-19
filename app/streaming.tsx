@@ -13,7 +13,6 @@ import {
   Modal,
   ToastAndroid,
   Share,
-  Linking,
   useWindowDimensions
 } from 'react-native';
 
@@ -22,7 +21,7 @@ import { useEventListener } from 'expo';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { showCustomAlert, showErrorAlert, showConfirmAlert, showSuccessAlert } from '../components/CustomAlert';
+import { showErrorAlert, showConfirmAlert, showSuccessAlert } from '../components/CustomAlert';
 import Colors from '../constants/Colors';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as NavigationBar from 'expo-navigation-bar';
@@ -30,6 +29,9 @@ import Slider from '@react-native-community/slider';
 import { useDownloads } from '../contexts/DownloadsContext';
 import { useWatchHistory } from '../contexts/WatchHistoryContext';
 import { styles } from '../styles/streaming.styles';
+
+// Ads shown around playback (pre-roll before the first play, mid-roll at halfway)
+import { canShowInterstitial, showInterstitial } from '../lib/adsService';
 import { getReferrer, getThumbnailUrl } from '../lib/referrer';
 import { catalogApi, isCatalogId, slugFromCatalogId } from '../lib/catalogApi';
 
@@ -68,6 +70,9 @@ type StreamState = {
 
 const PLAYBACK_SPEEDS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as const;
 type PlaybackSpeed = typeof PLAYBACK_SPEEDS[number];
+
+/** Videos shorter than this get no mid-roll — an ad inside a short clip is all cost, no revenue. */
+const MID_ROLL_MIN_DURATION_MS = 10 * 60 * 1000;
 
 interface StreamingResponse {
   direct?: string;
@@ -166,6 +171,11 @@ export default function StreamingPage() {
   const currentTimeRef = useRef(0);
   const durationRef = useRef(0);
 
+  // Ad gating — one pre-roll and one mid-roll per loaded video
+  const preRollDoneRef = useRef(false);
+  const midRollDoneRef = useRef(false);
+  const showingAdRef = useRef(false);
+
   // expo-video player instance; source is attached once the streaming URL is fetched
   const player = useVideoPlayer(null, (p) => {
     p.timeUpdateEventInterval = 0.5;
@@ -175,6 +185,9 @@ export default function StreamingPage() {
   useEffect(() => {
     if (!streamingUrl) return;
     setShowPoster(true);
+    // A new video gets its own pre-roll/mid-roll
+    preRollDoneRef.current = false;
+    midRollDoneRef.current = false;
     player
       .replaceAsync({
         uri: streamingUrl,
@@ -214,7 +227,9 @@ export default function StreamingPage() {
   useEventListener(player, 'timeUpdate', ({ currentTime: timeSec }) => {
     const positionMs = timeSec * 1000;
     currentTimeRef.current = positionMs;
-    if (!seeking) {
+    // Only push the position into state while the seek bar is on screen —
+    // otherwise every tick re-renders the whole player for nothing.
+    if (!seeking && showControls) {
       setCurrentTime(positionMs);
     }
     if (player.duration > 0) {
@@ -233,6 +248,7 @@ export default function StreamingPage() {
       lastSavedPositionRef.current = positionMs;
       savePlaybackPosition();
     }
+    maybeShowMidRoll(positionMs);
   });
 
   useEventListener(player, 'playToEnd', () => {
@@ -801,16 +817,76 @@ export default function StreamingPage() {
 
   /**
    * Play/Pause Toggle Function
-   * 
+   *
    * Toggles video playback state between playing and paused.
-   * Uses Expo AV's async play/pause methods for smooth control.
+   * The first play of a video runs the pre-roll ad ahead of playback.
    */
   // Toggle play/pause
   const togglePlayPause = () => {
     if (player.playing) {
       player.pause();
     } else {
+      playWithPreRoll();
+    }
+  };
+
+  /**
+   * Pre-Roll Handler
+   *
+   * Runs one interstitial before the first play of a video, then starts
+   * playback. Later plays (resuming after a pause) go straight through.
+   * If no ad is loaded or the frequency cap blocks it, playback is not delayed.
+   */
+  const playWithPreRoll = async () => {
+    if (preRollDoneRef.current || showingAdRef.current) {
       player.play();
+      return;
+    }
+    preRollDoneRef.current = true;
+
+    if (canShowInterstitial()) {
+      showingAdRef.current = true;
+      await showInterstitial('pre-roll');
+      showingAdRef.current = false;
+    }
+
+    try {
+      player.play();
+    } catch {
+      // Screen was left while the ad was up; the player is already released.
+    }
+  };
+
+  /**
+   * Mid-Roll Handler
+   *
+   * Pauses at the halfway mark for one interstitial, then resumes. Only fires
+   * inside a 50–70% window so seeking near the end doesn't trigger a late ad,
+   * and never on anything shorter than MID_ROLL_MIN_DURATION_MS.
+   *
+   * @param positionMs - Current playback position in milliseconds
+   */
+  const maybeShowMidRoll = async (positionMs: number) => {
+    if (midRollDoneRef.current || showingAdRef.current) return;
+
+    const durationMs = durationRef.current;
+    if (durationMs < MID_ROLL_MIN_DURATION_MS) return;
+    if (positionMs < durationMs * 0.5 || positionMs > durationMs * 0.7) return;
+    if (!canShowInterstitial()) return;
+
+    // Claim the slot before awaiting — timeUpdate fires twice a second.
+    midRollDoneRef.current = true;
+    showingAdRef.current = true;
+
+    const wasPlaying = player.playing;
+    player.pause();
+    await showInterstitial('mid-roll');
+    showingAdRef.current = false;
+
+    try {
+      if (wasPlaying) player.play();
+    } catch {
+      // Screen was left while the ad was up; the player is already released.
     }
   };
 
@@ -882,49 +958,6 @@ export default function StreamingPage() {
    * - Provides user feedback on success/failure
    */
   /**
-   * Download Method Selection Handler
-   * 
-   * Shows dialog to let user choose between in-app and browser downloads:
-   * - In-App Download: Downloads to device storage via app
-   * - Browser Download: Opens download in default browser
-   * - Validates streaming URL availability
-   * - Provides user choice for download method preference
-   */
-  // Show download method selection dialog
-  const showDownloadMethodDialog = () => {
-    if (!streamingUrl) {
-      showErrorAlert('Error', 'No video URL available to download');
-      return;
-    }
-
-    const episodeTitle = isCdnContent
-      ? `${title || 'Video'}${episodeDisplay}`
-      : (title ? `${title} - Episode ${episode}${audioLabel}` : `Episode ${episode}${audioLabel}`);
-    
-    showCustomAlert(
-      'Choose Download Method',
-      `How would you like to download ${episodeTitle}?`,
-      [
-        {
-          text: 'In-App',
-          style: 'default',
-          onPress: () => startAppDownload()
-        },
-        {
-          text: 'Browser',
-          style: 'default',
-          onPress: () => startBrowserDownload()
-        },
-        {
-          text: 'Cancel',
-          style: 'cancel',
-          onPress: () => {}
-        }
-      ]
-    );
-  };
-
-  /**
    * In-App Download Process
    * 
    * Handles downloading through the app's download manager:
@@ -936,6 +969,11 @@ export default function StreamingPage() {
    */
   // Start in-app download process
   const startAppDownload = async () => {
+    if (!streamingUrl) {
+      showErrorAlert('Error', 'No video URL available to download');
+      return;
+    }
+
     // First check permissions
     if (!downloadPermissionGranted) {
       const granted = await requestDownloadPermissions();
@@ -970,48 +1008,13 @@ export default function StreamingPage() {
     }
   };
 
-  /**
-   * Browser Download Process
-   * 
-   * Opens the video URL in the device's default browser for download:
-   * - Opens streaming URL in external browser
-   * - Browser handles download management
-   * - No storage permissions needed
-   * - Uses device's default download manager
-   */
-  // Start browser download process
-  const startBrowserDownload = async () => {
-    try {
-      const supported = await Linking.canOpenURL(streamingUrl!);
-      
-      if (supported) {
-        await Linking.openURL(streamingUrl!);
-        const episodeTitle = isCdnContent
-      ? `${title || 'Video'}${episodeDisplay}`
-      : (title ? `${title} - Episode ${episode}${audioLabel}` : `Episode ${episode}${audioLabel}`);
-        showSuccessAlert(
-          'Browser Download Started', 
-          `${episodeTitle} has been opened in your browser. You can manage the download from there.`
-        );
-      } else {
-        showErrorAlert('Error', 'Cannot open video URL in browser');
-      }
-    } catch (error) {
-      console.error('Browser download error:', error);
-      showErrorAlert('Browser Download Failed', 'There was an error opening the download in browser. Please try again.');
-    }
+  // Request media library permission and start download (in-app only —
+  // videos must never be handed to the browser)
+  const startDownloadProcess = async () => {
+    await startAppDownload();
   };
 
   /**
-   * Legacy Download Process (Deprecated)
-   * 
-   * Kept for backwards compatibility - now redirects to method selection
-   */
-  // Request media library permission and start download
-  const startDownloadProcess = async () => {
-    // Redirect to new download method selection
-    showDownloadMethodDialog();
-  };  /**
    * Share Video Function
    * 
    * Opens native share dialog with episode information.
@@ -1108,7 +1111,13 @@ export default function StreamingPage() {
       <TouchableOpacity 
         activeOpacity={1}
         style={styles.videoContainer}
-        onPress={() => patchPlayerUi({ showControls: !showControls })}
+        onPress={() => {
+          if (!showControls) {
+            // Sync the seek bar to the live position before revealing controls
+            setCurrentTime(currentTimeRef.current);
+          }
+          patchPlayerUi({ showControls: !showControls });
+        }}
       >
         {loading ? (
           // Loading state with spinner and message
@@ -1136,7 +1145,7 @@ export default function StreamingPage() {
                   style={styles.video}
                   contentFit="contain"
                   nativeControls={false}
-                  allowsFullscreen={false}
+                  fullscreenOptions={{ enable: false }}
                   onFirstFrameRender={() => setShowPoster(false)}
                 />
 

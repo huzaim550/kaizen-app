@@ -28,8 +28,6 @@ import { supabase } from './supabase';
 import localStorage, { PendingChange } from './localStorage';
 import type { WatchHistoryItem } from '../contexts/WatchHistoryContext';
 import type { WatchlistItem } from '../contexts/WatchlistContext';
-import type { ReadlistItem } from '../contexts/ReadlistContext';
-import type { ReadHistoryItem } from '../contexts/ReadHistoryContext';
 
 // ── Configuration ──────────────────────────────────────────────────────
 
@@ -38,7 +36,7 @@ const AUTO_SYNC_INTERVAL = 24 * 60 * 60 * 1000;
 
 // ── Types ──────────────────────────────────────────────────────────────
 
-type CollectionName = 'watchlist' | 'watchHistory' | 'readlist' | 'readHistory';
+type CollectionName = 'watchlist' | 'watchHistory';
 
 interface SyncResult {
   collection: CollectionName;
@@ -102,51 +100,6 @@ function watchHistoryItemToRow(item: WatchHistoryItem, userId: string) {
     watched_at: item.watchedAt,
     position: Math.floor(item.position),
     duration: Math.floor(item.duration),
-  };
-}
-
-function readlistRowToItem(row: any): ReadlistItem {
-  return {
-    id: row.manga_id,
-    title: row.title,
-    thumbnailUrl: row.thumbnail_url,
-    dateAdded: row.date_added,
-    documentId: row.id,
-  };
-}
-function readlistItemToRow(item: ReadlistItem, userId: string) {
-  return {
-    user_id: userId,
-    manga_id: item.id,
-    title: item.title || 'Unknown Manga',
-    thumbnail_url: item.thumbnailUrl || '',
-    date_added: item.dateAdded,
-  };
-}
-
-function readHistoryRowToItem(row: any): ReadHistoryItem {
-  return {
-    id: row.manga_id,
-    chapter: String(row.chapter_number ?? ''),
-    title: row.title,
-    thumbnailUrl: row.thumbnail_url,
-    page: row.page ?? 0,
-    totalPages: row.total_pages ?? 0,
-    readAt: row.read_at,
-    documentId: row.id,
-  };
-}
-function readHistoryItemToRow(item: ReadHistoryItem, userId: string) {
-  const chapterNumber = parseFloat(item.chapter);
-  return {
-    user_id: userId,
-    manga_id: item.id,
-    chapter_number: Number.isFinite(chapterNumber) ? chapterNumber : 0,
-    title: item.title || 'Unknown Manga',
-    thumbnail_url: item.thumbnailUrl || '',
-    page: item.page ?? 0,
-    total_pages: item.totalPages ?? 0,
-    read_at: item.readAt,
   };
 }
 
@@ -250,8 +203,6 @@ async function syncGeneric<T>(
 // itemKey formats (must match the *Context.tsx files):
 //   watchlist:    animeId
 //   watchHistory: animeId_episodeNumber_audioType
-//   readlist:     mangaId
-//   readHistory:  mangaId_chapter
 
 function attachDeleteQuery(pending: PendingChange[], name: CollectionName) {
   return pending
@@ -261,12 +212,8 @@ function attachDeleteQuery(pending: PendingChange[], name: CollectionName) {
       let deleteQuery: (q: any) => Promise<{ error: any }>;
       if (name === 'watchlist') {
         deleteQuery = q => q.eq('anime_id', parts[0]);
-      } else if (name === 'watchHistory') {
-        deleteQuery = q => q.eq('anime_id', parts[0]).eq('episode_number', parts[1]).eq('audio_type', parts[2]);
-      } else if (name === 'readlist') {
-        deleteQuery = q => q.eq('manga_id', parts[0]);
       } else {
-        deleteQuery = q => q.eq('manga_id', parts[0]).eq('chapter_number', parseFloat(parts[1]));
+        deleteQuery = q => q.eq('anime_id', parts[0]).eq('episode_number', parts[1]).eq('audio_type', parts[2]);
       }
       return { ...p, __deleteQuery: deleteQuery } as any;
     });
@@ -302,34 +249,6 @@ async function syncWatchHistory(userId: string, pending: PendingChange[]) {
   }, userId, attachDeleteQuery(pending, 'watchHistory'));
 }
 
-async function syncReadlist(userId: string, pending: PendingChange[]) {
-  return syncGeneric<ReadlistItem>('readlist', {
-    table: 'readlist',
-    onConflict: 'user_id,manga_id',
-    rowToItem: readlistRowToItem,
-    itemToRow: readlistItemToRow,
-    itemKey: item => item.id,
-    itemTimestamp: item => item.dateAdded,
-    getLocal: () => localStorage.getReadlist(),
-    setLocal: items => localStorage.setReadlist(items),
-    sortLocal: items => [...items].sort((a, b) => b.dateAdded - a.dateAdded),
-  }, userId, attachDeleteQuery(pending, 'readlist'));
-}
-
-async function syncReadHistory(userId: string, pending: PendingChange[]) {
-  return syncGeneric<ReadHistoryItem>('readHistory', {
-    table: 'read_history',
-    onConflict: 'user_id,manga_id,chapter_number',
-    rowToItem: readHistoryRowToItem,
-    itemToRow: readHistoryItemToRow,
-    itemKey: item => `${item.id}_${item.chapter}`,
-    itemTimestamp: item => item.readAt,
-    getLocal: () => localStorage.getReadHistory(),
-    setLocal: items => localStorage.setReadHistory(items),
-    sortLocal: items => [...items].sort((a, b) => b.readAt - a.readAt),
-  }, userId, attachDeleteQuery(pending, 'readHistory'));
-}
-
 // ── Public API (unchanged signatures — SyncManager.tsx needs no edits) ──
 
 async function shouldAutoSync(): Promise<boolean> {
@@ -360,8 +279,6 @@ async function performFullSync(): Promise<FullSyncResult> {
 
   results.push(await syncWatchlist(userId, pendingChanges));
   results.push(await syncWatchHistory(userId, pendingChanges));
-  results.push(await syncReadlist(userId, pendingChanges));
-  results.push(await syncReadHistory(userId, pendingChanges));
 
   await localStorage.setLastSyncTime(syncTime);
 
@@ -395,12 +312,6 @@ async function syncCollection(collection: CollectionName): Promise<SyncResult> {
     case 'watchHistory':
       result = await syncWatchHistory(userId, pendingChanges);
       break;
-    case 'readlist':
-      result = await syncReadlist(userId, pendingChanges);
-      break;
-    case 'readHistory':
-      result = await syncReadHistory(userId, pendingChanges);
-      break;
   }
 
   if (result.success) {
@@ -419,15 +330,12 @@ async function bootstrapFromCloud(): Promise<void> {
   console.log('[SyncEngine] Checking if bootstrap from cloud is needed...');
   await localStorage.setStoredUserId(userId);
 
-  const [localWatchlist, localWatchHistory, localReadlist, localReadHistory] = await Promise.all([
+  const [localWatchlist, localWatchHistory] = await Promise.all([
     localStorage.getWatchlist(),
     localStorage.getWatchHistory(),
-    localStorage.getReadlist(),
-    localStorage.getReadHistory(),
   ]);
 
-  const hasLocalData = localWatchlist.length > 0 || localWatchHistory.length > 0 ||
-    localReadlist.length > 0 || localReadHistory.length > 0;
+  const hasLocalData = localWatchlist.length > 0 || localWatchHistory.length > 0;
 
   if (hasLocalData) {
     console.log('[SyncEngine] Local data exists, skipping bootstrap');
@@ -437,11 +345,9 @@ async function bootstrapFromCloud(): Promise<void> {
   console.log('[SyncEngine] No local data found, bootstrapping from cloud...');
 
   try {
-    const [{ data: wl }, { data: wh }, { data: rl }, { data: rh }] = await Promise.all([
+    const [{ data: wl }, { data: wh }] = await Promise.all([
       supabase.from('watchlist').select('*').eq('user_id', userId),
       supabase.from('watch_history').select('*').eq('user_id', userId),
-      supabase.from('readlist').select('*').eq('user_id', userId),
-      supabase.from('read_history').select('*').eq('user_id', userId),
     ]);
 
     const watchlistItems = (wl || []).map(watchlistRowToItem).sort((a, b) => b.dateAdded - a.dateAdded);
@@ -451,14 +357,6 @@ async function bootstrapFromCloud(): Promise<void> {
     const watchHistoryItems = (wh || []).map(watchHistoryRowToItem).sort((a, b) => b.watchedAt - a.watchedAt);
     await localStorage.setWatchHistory(watchHistoryItems);
     console.log(`[SyncEngine] Bootstrapped ${watchHistoryItems.length} watch history items`);
-
-    const readlistItems = (rl || []).map(readlistRowToItem).sort((a, b) => b.dateAdded - a.dateAdded);
-    await localStorage.setReadlist(readlistItems);
-    console.log(`[SyncEngine] Bootstrapped ${readlistItems.length} readlist items`);
-
-    const readHistoryItems = (rh || []).map(readHistoryRowToItem).sort((a, b) => b.readAt - a.readAt);
-    await localStorage.setReadHistory(readHistoryItems);
-    console.log(`[SyncEngine] Bootstrapped ${readHistoryItems.length} read history items`);
 
     await localStorage.setLastSyncTime(Date.now());
     console.log('[SyncEngine] Bootstrap complete');

@@ -1,14 +1,17 @@
 // React hooks for state management and side effects
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect } from "react";
+
+// Image component that attaches the anime API Referer header when needed
+// (it detects our own CDN and skips the header automatically).
 import Image from '../../components/RefererImage';
 
 // React Native core components for UI rendering and device interaction
-import { View, Text, ScrollView, Dimensions, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, Dimensions, TouchableOpacity } from 'react-native';
 
 // Icon libraries for visual elements
 import { MaterialCommunityIcons, Ionicons } from '@expo/vector-icons';
 
-// Linear gradient component for visual overlays
+// Linear gradient component for the hero fade-into-page effect
 import { LinearGradient } from 'expo-linear-gradient';
 
 // Expo Router for navigation
@@ -24,220 +27,110 @@ import Colors from "../../constants/Colors";
 import { styles } from "../../styles/explore.styles";
 
 // API utilities for fetching anime data
-import { animeApi, mangaApi } from "../../lib/api";
+import { animeApi } from "../../lib/api";
 
 // Self-hosted movies/series catalog (Supabase + CDN)
-import { catalogApi, cdnUrl } from "../../lib/catalogApi";
+import {
+  catalogApi,
+  cdnUrl,
+  CDN_ID_PREFIX,
+  isCatalogId,
+  slugFromCatalogId,
+} from "../../lib/catalogApi";
 
 // TypeScript interfaces for type safety
 import { AnimeItem } from "../../types/anime";
-import { MangaItem } from "../../types/manga";
 import { CatalogTitle } from "../../types/catalog";
 
-// Watchlist context for managing user's saved anime
+// Watchlist ("My List") + watch-history ("Continue Watching") contexts
 import { useWatchlist } from '../../contexts/WatchlistContext';
-import { useReadlist } from '../../contexts/ReadlistContext';
+import { useWatchHistory } from '../../contexts/WatchHistoryContext';
 import { getThumbnailUrl } from '../../lib/referrer';
+import AdBanner from '../../components/AdBanner';
 
-// Get device screen width for responsive carousel sizing
-const { width } = Dimensions.get('window');
-
-// Configuration constants for carousel behavior
-const AUTO_SWIPE_INTERVAL = 6000; // Auto-swipe interval in milliseconds (6 seconds)
-const CAROUSEL_COUNT = 5; // Number of featured anime items in carousel
+// Device dimensions for a responsive, full-bleed hero banner
+const { width, height } = Dimensions.get('window');
+const HERO_HEIGHT = height * 0.58;
 
 /**
- * Helper function to map API response to our AnimeItem structure
- * Ensures consistent data format across different API endpoints
- * Handles missing or inconsistent fields from various anime data sources
+ * Maps a raw anime API response into our AnimeItem shape so the various
+ * endpoints (top/trending) stay consistent across the screen.
  */
-const mapAnimeData = (item: any): AnimeItem => {
-  return {
-    id: item.id?.toString() || item._id?.toString() || String(Math.random()),
-    englishName: item.englishName || item.title || item.name || "Unknown Anime",
-    thumbnail: item.thumbnail || item.image || item.coverImage || "",
-    score: item.score || item.rating || 0,
-    genres: item.genres || [],
-    format: item.format || "",
-    status: item.status || "",
-    episodes: item.episodes || 0,
-    duration: item.duration || 0,
-    startDate: item.startDate || { year: 0, month: 0, day: 0 }
-  };
-};
+const mapAnimeData = (item: any): AnimeItem => ({
+  id: item.id?.toString() || item._id?.toString() || String(Math.random()),
+  englishName: item.englishName || item.title || item.name || "Unknown Anime",
+  thumbnail: item.thumbnail || item.image || item.coverImage || "",
+  score: item.score || item.rating || 0,
+  genres: item.genres || [],
+  format: item.format || "",
+  status: item.status || "",
+  episodes: item.episodes || 0,
+  duration: item.duration || 0,
+  startDate: item.startDate || { year: 0, month: 0, day: 0 },
+});
 
-interface DisplayMangaItem {
-  id: string;
-  title: string;
-  englishName: string;
-  thumbnail: string;
-  displayName: string;
-}
-
-const mapMangaData = (item: MangaItem): DisplayMangaItem => {
-  const englishName = item.englishName?.trim();
-  const title = item.title?.trim();
-  const displayName = englishName || title || 'Unknown Manga';
-
-  return {
-    id: item.id?.toString() || String(Math.random()),
-    title: title || displayName,
-    englishName: englishName || title || 'Unknown Manga',
-    thumbnail: item.thumbnail || '',
-    displayName,
-  };
-};
+/** The title used to seed the hero banner: a catalog movie/series, else anime. */
+type Featured =
+  | { kind: 'catalog'; item: CatalogTitle }
+  | { kind: 'anime'; item: AnimeItem };
 
 /**
- * Explore Component
- * 
- * Main discovery screen that displays:
- * - Featured anime carousel with auto-swipe functionality
- * - Trending anime horizontal scroll section
- * - Top anime horizontal scroll section
- * - Watchlist integration for quick bookmarking
- * - Navigation to detailed views and category pages
+ * Explore Component — Netflix-style home screen.
+ *
+ * A single vertical ScrollView with a full-bleed hero banner followed by
+ * horizontally-scrolling poster rows (Continue Watching, Trending, Movies,
+ * Series, Anime, My List). Rows with no data render nothing so an unpopulated
+ * catalog simply hides those sections.
  */
 export default function Explore() {
-  // Ref for controlling carousel scroll programmatically
-  const carouselRef = useRef<ScrollView>(null);
-  
-  // State for carousel navigation and current position
-  const [activeIndex, setActiveIndex] = useState(0);
-  
-  // State for different anime data categories
+  // Anime sections
   const [topAnime, setTopAnime] = useState<AnimeItem[]>([]);
   const [trendingAnime, setTrendingAnime] = useState<AnimeItem[]>([]);
-  const [carouselAnime, setCarouselAnime] = useState<AnimeItem[]>([]);
-  const [mangaList, setMangaList] = useState<DisplayMangaItem[]>([]);
-  
-  // Loading and error states for different sections
-  const [loading, setLoading] = useState(true); // General loading for trending/top sections
-  const [carouselLoading, setCarouselLoading] = useState(true); // Specific loading for carousel
-  const [error, setError] = useState<string | null>(null);
-  const [mangaLoading, setMangaLoading] = useState(true);
-  const [mangaError, setMangaError] = useState<string | null>(null);
 
   // Self-hosted movies/series catalog (sections stay hidden while empty)
   const [movies, setMovies] = useState<CatalogTitle[]>([]);
   const [series, setSeries] = useState<CatalogTitle[]>([]);
 
-  // Extract watchlist functionality from context
-  const { isInWatchlist, toggleWatchlist } = useWatchlist();
-  const { isInReadlist, toggleReadlist: toggleReadlistItem } = useReadlist();
+  // Loading flag for the anime-backed rows (used for lightweight skeletons)
+  const [animeLoading, setAnimeLoading] = useState(true);
 
-  // Create infinite carousel data by duplicating items
-  const infiniteCarouselData = useMemo(() => {
-    if (carouselAnime.length === 0) return [];
-    
-    // Create infinite loop by adding copies at start and end
-    const lastItem = carouselAnime[carouselAnime.length - 1];
-    const firstItem = carouselAnime[0];
-    
-    return [lastItem, ...carouselAnime, firstItem];
-  }, [carouselAnime]);
+  // Watchlist ("My List") + watch history ("Continue Watching")
+  const { isInWatchlist, toggleWatchlist, watchlist } = useWatchlist();
+  const { history } = useWatchHistory();
 
   /**
-   * Data Fetching Effect
-   * 
-   * Loads anime data from multiple API endpoints in parallel:
-   * - Top anime for top-rated section
-   * - Trending anime for trending section  
-   * - Featured anime for carousel display
-   * 
-   * Handles loading states and error conditions for each data source
+   * Fetch anime data (top + trending) in parallel. A single failure just
+   * leaves those rows empty rather than breaking the page.
    */
   useEffect(() => {
-    const fetchData = async () => {
-      setLoading(true);
-      setCarouselLoading(true);
-      setError(null);
-      
+    const fetchAnime = async () => {
+      setAnimeLoading(true);
       try {
-        console.log("Starting to fetch anime data for explore page...");
-        
-        // Fetch data from all endpoints in parallel for better performance
-        const [topData, trendingData, carouselData] = await Promise.all([
+        const [topData, trendingData] = await Promise.all([
           animeApi.fetchTopAnime(),
           animeApi.fetchTrendingAnime(),
-          animeApi.fetchCarouselAnime(CAROUSEL_COUNT)
         ]);
-        
-        // Process top anime data
-        if (!topData || topData.length === 0) {
-          console.warn("Received empty top anime data from API");
-        } else {
-          console.log(`Received ${topData.length} top anime items from API`);
-          const mappedTopData = topData.map(mapAnimeData);
-          setTopAnime(mappedTopData.slice(0, 10)); // Only take the first 10 for the explore page
-        }
-        
-        // Process trending anime data
-        if (!trendingData || trendingData.length === 0) {
-          console.warn("Received empty trending anime data from API");
-        } else {
-          console.log(`Received ${trendingData.length} trending anime items from API`);
-          const mappedTrendingData = trendingData.map(mapAnimeData);
-          setTrendingAnime(mappedTrendingData.slice(0, 10)); // Only take the first 10 for the explore page
-        }
-        
-        // Process carousel anime data
-        if (!carouselData || carouselData.length === 0) {
-          console.warn("Received empty carousel anime data from API");
-          setError("No featured anime data available");
-        } else {
-          console.log(`Received ${carouselData.length} carousel anime items from API`);
-          const mappedCarouselData = carouselData.map(mapAnimeData);
-          setCarouselAnime(mappedCarouselData);
-        }
-        
-        console.log("Successfully set anime data for explore page");
+        if (topData?.length) setTopAnime(topData.map(mapAnimeData).slice(0, 20));
+        if (trendingData?.length) setTrendingAnime(trendingData.map(mapAnimeData).slice(0, 20));
       } catch (err) {
-        console.error("Error fetching anime data:", err);
-        setError("Failed to load anime data");
+        console.warn('Failed to load anime data for explore:', err);
       } finally {
-        setLoading(false);
-        setCarouselLoading(false);
+        setAnimeLoading(false);
       }
     };
-
-    fetchData();
+    fetchAnime();
   }, []);
 
-  useEffect(() => {
-    const fetchManga = async () => {
-      setMangaLoading(true);
-      setMangaError(null);
-
-      try {
-        const popular = await mangaApi.fetchPopularManga();
-        if (!popular || popular.length === 0) {
-          console.warn('Received empty manga data from API');
-          setMangaList([]);
-          return;
-        }
-
-        const mapped = popular.map(mapMangaData);
-        setMangaList(mapped.slice(0, 10));
-      } catch (err) {
-        console.error('Error fetching manga data:', err);
-        setMangaError('Failed to load manga data');
-      } finally {
-        setMangaLoading(false);
-      }
-    };
-
-    fetchManga();
-  }, []);
-
-  // Fetch the self-hosted movies/series catalog. Failures are silent: the
-  // sections simply don't render until the catalog is set up and populated.
+  /**
+   * Fetch the self-hosted movies/series catalog. Failures are silent: the
+   * sections simply don't render until the catalog is set up and populated.
+   */
   useEffect(() => {
     const fetchCatalog = async () => {
       try {
         const [movieData, seriesData] = await Promise.all([
-          catalogApi.fetchLatestMovies(10),
-          catalogApi.fetchLatestSeries(10),
+          catalogApi.fetchLatestMovies(20),
+          catalogApi.fetchLatestSeries(20),
         ]);
         setMovies(movieData);
         setSeries(seriesData);
@@ -245,562 +138,405 @@ export default function Explore() {
         console.warn('Catalog not available yet (movies/series sections hidden):', err);
       }
     };
-
     fetchCatalog();
   }, []);
 
-  /**
-   * Auto-Swipe Carousel Effect with Infinite Scrolling
-   * 
-   * Implements automatic carousel navigation with seamless infinite loop:
-   * - Advances to next slide every AUTO_SWIPE_INTERVAL milliseconds
-   * - Uses infinite scrolling technique with duplicate items
-   * - Handles seamless transitions at loop boundaries
-   * - Cleans up timer on component unmount or dependency changes
-   */
-  useEffect(() => {
-    if (infiniteCarouselData.length === 0) return;
+  // Pick the featured title: prefer a catalog movie, then a series, then anime.
+  const featured: Featured | null = movies[0]
+    ? { kind: 'catalog', item: movies[0] }
+    : series[0]
+      ? { kind: 'catalog', item: series[0] }
+      : trendingAnime[0]
+        ? { kind: 'anime', item: trendingAnime[0] }
+        : null;
 
-    const timer = setInterval(() => {
-      setActiveIndex((prevIndex) => {
-        const nextIndex = prevIndex + 1;
-        
-        // Scroll to next position
-        carouselRef.current?.scrollTo({
-          x: width * (nextIndex + 1), // +1 because we start at index 1 (after duplicate)
-          animated: true,
-        });
-        
-        return nextIndex;
+  // ── Navigation / playback helpers ─────────────────────────────────────
+
+  /** Open the shared player for a catalog title (mirrors catalog-details). */
+  const playCatalog = (item: CatalogTitle) => {
+    // Movies stream immediately; series open their details/episode list so the
+    // viewer can choose an episode (matching catalog-details' own branching).
+    if (item.type === 'movie') {
+      router.push({
+        pathname: '/streaming',
+        params: {
+          id: `${CDN_ID_PREFIX}${item.slug}`,
+          audioType: 'sub', // unused for catalog content, kept for shared param shape
+          episode: 'movie',
+          title: item.name,
+          thumbnail: cdnUrl(item.poster_path || item.backdrop_path),
+        },
       });
-    }, AUTO_SWIPE_INTERVAL);
-
-    return () => clearInterval(timer);
-  }, [infiniteCarouselData.length]);
-
-  /**
-   * Initial Carousel Position Effect
-   * 
-   * Sets the initial scroll position to the first real item (index 1)
-   * to properly initialize the infinite scroll mechanism
-   */
-  useEffect(() => {
-    if (infiniteCarouselData.length > 0) {
-      // Set initial position to index 1 (first real item after duplicate)
-      setTimeout(() => {
-        carouselRef.current?.scrollTo({
-          x: width,
-          animated: false,
-        });
-        setActiveIndex(0);
-      }, 100);
-    }
-  }, [infiniteCarouselData.length]);
-
-  /**
-   * Handle Carousel Scroll End for Infinite Loop
-   * 
-   * Manages seamless looping by detecting when user reaches boundaries
-   * and smoothly transitioning to the opposite end of the carousel
-   */
-  const handleCarouselScrollEnd = (event: any) => {
-    const scrollX = event.nativeEvent.contentOffset.x;
-    const currentIndex = Math.round(scrollX / width);
-    
-    // Handle infinite loop boundaries
-    if (currentIndex === 0) {
-      // At the beginning (duplicate of last item), jump to actual last item
-      setTimeout(() => {
-        carouselRef.current?.scrollTo({
-          x: width * carouselAnime.length,
-          animated: false,
-        });
-        setActiveIndex(carouselAnime.length - 1);
-      }, 50);
-    } else if (currentIndex === infiniteCarouselData.length - 1) {
-      // At the end (duplicate of first item), jump to actual first item
-      setTimeout(() => {
-        carouselRef.current?.scrollTo({
-          x: width,
-          animated: false,
-        });
-        setActiveIndex(0);
-      }, 50);
     } else {
-      // Normal scroll within bounds
-      setActiveIndex(currentIndex - 1); // -1 because index 0 is duplicate
+      router.push({ pathname: '/catalog-details', params: { slug: item.slug } });
     }
   };
 
-  /**
-   * Regular anime card press handler
-   * Navigates to details page with source tracking for proper back navigation
-   */
-  const handlePressCard = (item: AnimeItem) => {
+  /** Open anime details (episode picker + player entry). */
+  const openAnime = (item: AnimeItem) => {
     router.push({
-      pathname: "/(tabs)/details",
-      params: { id: item.id, title: item.englishName, source: 'explore' }
+      pathname: '/(tabs)/details',
+      params: { id: item.id, title: item.englishName || item.title || 'Unknown Anime', source: 'explore' },
     });
   };
 
-  /**
-   * Carousel item press handler
-   * Navigates to details page for featured anime items
-   */
-  const handlePressCarousel = (item: AnimeItem) => {
+  /** Open a catalog details screen from a "My List" / catalog id. */
+  const openCatalogById = (id: string) => {
+    router.push({ pathname: '/catalog-details', params: { slug: slugFromCatalogId(id) } });
+  };
+
+  /** Resume a watch-history entry directly in the player. */
+  const resumeHistory = (item: (typeof history)[number]) => {
     router.push({
-      pathname: "/(tabs)/details",
-      params: { id: item.id, title: item.englishName, source: 'explore' }
+      pathname: '/streaming',
+      params: {
+        id: item.id,
+        audioType: item.audioType,
+        episode: item.episodeNumber,
+        title: item.englishName,
+        thumbnail: item.thumbnailUrl,
+      },
     });
   };
 
-  const handlePressManga = (item: DisplayMangaItem) => {
-    router.push({
-      pathname: "/(tabs)/manga-details",
-      params: { id: item.id, title: item.displayName, source: 'explore' }
-    });
-  };
+  // ── Hero banner ───────────────────────────────────────────────────────
 
-  /**
-   * Renders individual anime cards for trending and top sections
-   * 
-   * Features:
-   * - Poster image with fallback placeholder
-   * - Watchlist toggle button with immediate visual feedback
-   * - Title with line limiting for consistent layout
-   * - Special styling for last card to handle margins
-   */
-  const renderCard = (item: AnimeItem, type: 'trending' | 'top', index: number, array: AnimeItem[]) => (
-    <TouchableOpacity 
-      key={`${type}-${item.id}`} 
-      style={[
-        styles.card,
-        index === array.length - 1 ? styles.lastCard : null // Apply lastCard style to the last item
-      ]}
-      onPress={() => handlePressCard(item)}
-    >
-      <View style={styles.posterPlaceholder}>
-        {/* Poster image with fallback icon */}
-        {item.thumbnail ? (
-          <Image 
-            source={{ uri: getThumbnailUrl(item.thumbnail) }} 
-            style={styles.posterImage}
-            resizeMode="cover"
-          />
-        ) : (
-          <MaterialCommunityIcons name="image" size={40} color={Colors.dark.secondaryText} />
-        )}
-        {/* Watchlist toggle button */}
-        <TouchableOpacity 
-          style={styles.watchlistIcon}
-          onPress={(e) => {
-            e.stopPropagation(); // Prevent navigation when toggling watchlist
-            toggleWatchlist(
-              item.id, 
-              item.englishName || item.title || 'Unknown Anime', 
-              item.thumbnail || ''
-            );
-          }}
-        >
-          <MaterialCommunityIcons 
-            name={isInWatchlist(item.id) ? "bookmark" : "bookmark-outline"}
-            size={24} 
-            color={isInWatchlist(item.id) ? Colors.dark.buttonBackground : Colors.dark.text}
-          />
-        </TouchableOpacity>
-      </View>
-      {/* Anime title with line limiting */}
-      <Text style={styles.cardTitle} numberOfLines={2}>
-        {item.englishName || item.title || 'Unknown Anime'}
-      </Text>
-    </TouchableOpacity>
-  );
+  const renderHero = () => {
+    if (!featured) {
+      // Placeholder while the featured title resolves.
+      return (
+        <View style={[styles.hero, styles.heroPlaceholder]}>
+          <MaterialCommunityIcons name="movie-open-outline" size={54} color={Colors.dark.secondaryText} />
+        </View>
+      );
+    }
 
-  const renderMangaCard = (item: DisplayMangaItem, index: number, array: DisplayMangaItem[]) => (
-    <TouchableOpacity
-      key={`manga-${item.id}`}
-      style={[styles.card, index === array.length - 1 ? styles.lastCard : null]}
-      onPress={() => handlePressManga(item)}
-    >
-      <View style={styles.posterPlaceholder}>
-        {item.thumbnail ? (
-          <Image
-            source={{ uri: getThumbnailUrl(item.thumbnail) }}
-            style={styles.posterImage}
-            resizeMode="cover"
-          />
-        ) : (
-          <MaterialCommunityIcons name="image" size={40} color={Colors.dark.secondaryText} />
-        )}
-        <TouchableOpacity
-          style={styles.watchlistIcon}
-          onPress={(e) => {
-            e.stopPropagation();
-            toggleReadlistItem({
-              id: item.id,
-              title: item.displayName,
-              thumbnail: item.thumbnail,
-            });
-          }}
-        >
-          <MaterialCommunityIcons
-            name={isInReadlist(item.id) ? 'book' : 'book-outline'}
-            size={24}
-            color={isInReadlist(item.id) ? Colors.dark.buttonBackground : Colors.dark.text}
-          />
-        </TouchableOpacity>
-      </View>
-      <Text style={styles.cardTitle} numberOfLines={2}>
-        {item.displayName}
-      </Text>
-    </TouchableOpacity>
-  );
+    const isCatalog = featured.kind === 'catalog';
+    const heroTitle = isCatalog
+      ? featured.item.name
+      : featured.item.englishName || featured.item.title || 'Featured';
 
-  /** Card for self-hosted movies/series; opens the catalog details screen. */
-  const renderCatalogCard = (item: CatalogTitle, index: number, array: CatalogTitle[]) => (
-    <TouchableOpacity
-      key={`catalog-${item.id}`}
-      style={[styles.card, index === array.length - 1 ? styles.lastCard : null]}
-      onPress={() => router.push({ pathname: '/catalog-details', params: { slug: item.slug } })}
-    >
-      <View style={styles.posterPlaceholder}>
-        {item.poster_path ? (
-          <Image
-            source={{ uri: cdnUrl(item.poster_path) }}
-            style={styles.posterImage}
-            resizeMode="cover"
-          />
-        ) : (
-          <MaterialCommunityIcons
-            name={item.type === 'movie' ? 'movie-open' : 'television-classic'}
-            size={40}
-            color={Colors.dark.secondaryText}
-          />
-        )}
-      </View>
-      <Text style={styles.cardTitle} numberOfLines={2}>
-        {item.name}
-      </Text>
-    </TouchableOpacity>
-  );
+    const backdropUri = isCatalog
+      ? cdnUrl(featured.item.backdrop_path) || cdnUrl(featured.item.poster_path)
+      : getThumbnailUrl(featured.item.thumbnail);
 
-  /** Horizontal row for a catalog section; hidden entirely while empty. */
-  const renderCatalogSection = (label: string, items: CatalogTitle[]) => {
-    if (items.length === 0) return null;
+    // Meta line — catalog: genre • year • ⭐rating; anime: genre • format • ⭐score
+    const metaParts: string[] = [];
+    if (isCatalog) {
+      const c = featured.item;
+      if (c.genres?.[0]) metaParts.push(c.genres[0]);
+      if (c.year) metaParts.push(String(c.year));
+      if (typeof c.rating === 'number' && c.rating > 0) metaParts.push(`⭐ ${c.rating.toFixed(1)}`);
+    } else {
+      const a = featured.item;
+      if (a.genres?.[0]) metaParts.push(a.genres[0]);
+      if (a.format) metaParts.push(a.format);
+      if (typeof a.score === 'number' && a.score > 0) metaParts.push(`⭐ ${a.score.toFixed(1)}`);
+    }
+
+    // My List identity — catalog uses the cdn:<slug> id so it matches streaming/history.
+    const listId = isCatalog ? `${CDN_ID_PREFIX}${featured.item.slug}` : featured.item.id;
+    const listThumb = isCatalog
+      ? cdnUrl(featured.item.poster_path || featured.item.backdrop_path)
+      : featured.item.thumbnail || '';
+    const saved = isInWatchlist(listId);
+
     return (
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionTitle}>{label}</Text>
-            <View style={styles.sectionTag}>
-              <Text style={styles.sectionTagText}>NEW</Text>
-            </View>
+      <View style={styles.hero}>
+        {backdropUri ? (
+          <Image source={{ uri: backdropUri }} style={styles.heroImage} resizeMode="cover" />
+        ) : (
+          <View style={[styles.heroImage, styles.heroPlaceholder]}>
+            <MaterialCommunityIcons name="movie-open-outline" size={54} color={Colors.dark.secondaryText} />
+          </View>
+        )}
+
+        {/* Fade the artwork into the page background */}
+        <LinearGradient
+          colors={['transparent', 'rgba(22, 22, 34, 0.6)', Colors.dark.background]}
+          style={styles.heroGradient}
+        />
+
+        <View style={styles.heroContent}>
+          <Text style={styles.heroTitle} numberOfLines={2}>{heroTitle}</Text>
+
+          {metaParts.length > 0 && (
+            <Text style={styles.heroMeta} numberOfLines={1}>{metaParts.join('   •   ')}</Text>
+          )}
+
+          <View style={styles.heroButtons}>
+            {/* Play (filled/white) */}
+            <TouchableOpacity
+              style={styles.playButton}
+              activeOpacity={0.85}
+              onPress={() => (isCatalog ? playCatalog(featured.item) : openAnime(featured.item))}
+            >
+              <Ionicons name="play" size={22} color="#000" />
+              <Text style={styles.playButtonText}>Play</Text>
+            </TouchableOpacity>
+
+            {/* My List (translucent) */}
+            <TouchableOpacity
+              style={styles.myListButton}
+              activeOpacity={0.85}
+              onPress={() => toggleWatchlist(listId, heroTitle, listThumb)}
+            >
+              <MaterialCommunityIcons
+                name={saved ? 'check' : 'plus'}
+                size={22}
+                color={Colors.dark.text}
+              />
+              <Text style={styles.myListButtonText}>My List</Text>
+            </TouchableOpacity>
           </View>
         </View>
+      </View>
+    );
+  };
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.scrollContainer}
-          contentContainerStyle={styles.scrollContentContainer}
-        >
-          {items.map((item, index, array) => renderCatalogCard(item, index, array))}
+  // ── Reusable poster row ───────────────────────────────────────────────
+
+  interface PosterRowConfig {
+    title: string;
+    data: any[];
+    loading?: boolean;
+    keyExtractor: (item: any) => string;
+    getImageUri: (item: any) => string;
+    getLabel: (item: any) => string;
+    onPressItem: (item: any) => void;
+    // Optional inline "My List" toggle for the poster card
+    getListId?: (item: any) => string;
+    getListName?: (item: any) => string;
+    getListThumb?: (item: any) => string;
+    // Optional 0..1 progress bar (used by Continue Watching)
+    getProgress?: (item: any) => number;
+  }
+
+  /**
+   * Renders a section header + horizontal ScrollView of poster cards.
+   * Returns null when there's no data (and we're done loading) so empty
+   * sections disappear entirely.
+   */
+  const renderPosterRow = (config: PosterRowConfig) => {
+    const {
+      title, data, loading, keyExtractor, getImageUri, getLabel, onPressItem,
+      getListId, getListName, getListThumb, getProgress,
+    } = config;
+
+    if (loading && data.length === 0) {
+      return (
+        <View style={styles.row}>
+          <View style={styles.rowHeader}>
+            <Text style={styles.rowTitle}>{title}</Text>
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
+            {Array.from({ length: 5 }).map((_, i) => (
+              <View key={`skeleton-${i}`} style={styles.posterCard}>
+                <View style={[styles.posterThumb, styles.posterSkeleton]} />
+              </View>
+            ))}
+          </ScrollView>
+        </View>
+      );
+    }
+
+    if (data.length === 0) return null;
+
+    return (
+      <View style={styles.row}>
+        <View style={styles.rowHeader}>
+          <Text style={styles.rowTitle}>{title}</Text>
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
+          {data.map((item) => {
+            const listId = getListId?.(item);
+            const saved = listId ? isInWatchlist(listId) : false;
+            const progress = getProgress?.(item);
+            const imageUri = getImageUri(item);
+            return (
+              <TouchableOpacity
+                key={keyExtractor(item)}
+                style={styles.posterCard}
+                activeOpacity={0.85}
+                onPress={() => onPressItem(item)}
+              >
+                <View style={styles.posterThumb}>
+                  {imageUri ? (
+                    <Image source={{ uri: imageUri }} style={styles.posterImage} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.posterImage, styles.posterFallback]}>
+                      <MaterialCommunityIcons name="image" size={34} color={Colors.dark.secondaryText} />
+                    </View>
+                  )}
+
+                  {/* Inline My List toggle */}
+                  {listId && (
+                    <TouchableOpacity
+                      style={styles.posterOverlayIcon}
+                      onPress={(e) => {
+                        e.stopPropagation();
+                        toggleWatchlist(listId, getListName?.(item), getListThumb?.(item));
+                      }}
+                    >
+                      <MaterialCommunityIcons
+                        name={saved ? 'bookmark' : 'bookmark-outline'}
+                        size={22}
+                        color={saved ? Colors.dark.buttonBackground : Colors.dark.text}
+                      />
+                    </TouchableOpacity>
+                  )}
+
+                  {/* Progress bar (Continue Watching) */}
+                  {typeof progress === 'number' && progress > 0 && (
+                    <View style={styles.progressTrack}>
+                      <View style={[styles.progressFill, { width: `${Math.min(100, progress * 100)}%` }]} />
+                    </View>
+                  )}
+                </View>
+                <Text style={styles.posterCardTitle} numberOfLines={2}>{getLabel(item)}</Text>
+              </TouchableOpacity>
+            );
+          })}
         </ScrollView>
       </View>
     );
   };
 
-  /**
-   * Renders loading placeholder cards during data fetch
-   * Maintains consistent layout while content is loading
-   */
-  const renderLoadingCard = (index: number, type: 'trending' | 'top' | 'manga', isLast: boolean = false) => (
-    <View 
-      key={`${type}-loading-${index}`} 
-      style={[styles.card, isLast ? styles.lastCard : null]}
-    >
-      <View style={styles.posterPlaceholder}>
-        <MaterialCommunityIcons name="image" size={40} color={Colors.dark.secondaryText} />
-      </View>
-      <View style={styles.loadingTitle} />
-    </View>
-  );
+  // ── Landscape "Continue Watching" row ─────────────────────────────────
 
-  /**
-   * Renders carousel items with enhanced visual presentation
-   * 
-   * Features:
-   * - Full-width background image
-   * - Gradient overlay for text readability
-   * - Anime metadata (genre, format, rating)
-   * - Pagination dots for visual navigation
-   * - Watchlist integration
-   */
-  const renderCarouselItem = (item: AnimeItem, index: number) => (
-    <TouchableOpacity 
-      key={`carousel-${item.id}-${index}`} 
-      style={styles.carouselItem}
-      onPress={() => handlePressCarousel(item)}
-    >
-      {/* Background image or placeholder */}
-      {item.thumbnail ? (
-        <Image 
-          source={{ uri: getThumbnailUrl(item.thumbnail) }} 
-          style={styles.carouselImage}
-          resizeMode="cover"
-        />
-      ) : (
-        <View style={styles.carouselItem}>
-          <MaterialCommunityIcons name="image-off" size={40} color={Colors.dark.secondaryText} />
-          <Text style={styles.placeholderText}>No image available</Text>
+  const renderContinueWatching = () => {
+    // Defensive: only render when we actually have history entries.
+    const items = Array.isArray(history) ? history.filter((h) => h && h.id) : [];
+    if (items.length === 0) return null;
+
+    return (
+      <View style={styles.row}>
+        <View style={styles.rowHeader}>
+          <Text style={styles.rowTitle}>Continue Watching</Text>
         </View>
-      )}
-      
-      {/* Gradient overlay for text readability */}
-      <LinearGradient
-        colors={['transparent', 'rgba(22, 22, 34, 0.7)', 'rgba(22, 22, 34, 0.9)']}
-        style={styles.carouselGradient}
-      />
-      
-      {/* Content overlay with anime information */}
-      <View style={styles.carouselContent}>
-        {/* Anime title */}
-        <Text style={styles.carouselTitle} numberOfLines={2}>
-          {item.englishName || item.title || 'Unknown Anime'}
-        </Text>
-        
-        {/* Metadata row with genre, format, and rating */}
-        <View style={styles.carouselInfo}>
-          {item.genres && item.genres.length > 0 && (
-            <>
-              <Text style={styles.carouselGenre}>
-                {item.genres[0]}
-              </Text>
-              <View style={styles.carouselDot} />
-            </>
-          )}
-          
-          {item.format && (
-            <>
-              <Text style={styles.carouselGenre}>
-                {item.format}
-              </Text>
-              <View style={styles.carouselDot} />
-            </>
-          )}
-          
-          {/* Rating with star icon */}
-          <View style={styles.carouselRating}>
-            <Ionicons name="star" size={16} color="#FFD700" />
-            <Text style={styles.carouselRatingText}>
-              {typeof item.score === 'number' && item.score > 0 
-                ? item.score.toFixed(1) 
-                : 'N/A'}
-            </Text>
-          </View>
-        </View>
-        
-        {/* Action buttons */}
-        <View style={styles.carouselActions}>
-          <TouchableOpacity 
-            style={styles.bookmarkButton}
-            onPress={(e) => {
-              e.stopPropagation(); // Prevent navigation when toggling watchlist
-              toggleWatchlist(
-                item.id, 
-                item.englishName || item.title || 'Unknown Anime', 
-                item.thumbnail || ''
-              );
-            }}
-          >
-            <MaterialCommunityIcons 
-              name={isInWatchlist(item.id) ? "bookmark" : "bookmark-outline"}
-              size={24} 
-              color={isInWatchlist(item.id) ? Colors.dark.buttonBackground : Colors.dark.text}
-            />
-          </TouchableOpacity>
-        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.rowContent}>
+          {items.map((item) => {
+            const progress =
+              item.duration > 0 ? Math.min(1, item.position / item.duration) : 0;
+            const thumb = getThumbnailUrl(item.thumbnailUrl);
+            return (
+              <TouchableOpacity
+                key={`${item.id}-${item.episodeNumber}`}
+                style={styles.landscapeCard}
+                activeOpacity={0.85}
+                onPress={() => resumeHistory(item)}
+              >
+                <View style={styles.landscapeThumb}>
+                  {thumb ? (
+                    <Image source={{ uri: thumb }} style={styles.landscapeImage} resizeMode="cover" />
+                  ) : (
+                    <View style={[styles.landscapeImage, styles.posterFallback]}>
+                      <MaterialCommunityIcons name="play-circle-outline" size={34} color={Colors.dark.secondaryText} />
+                    </View>
+                  )}
+
+                  {/* Center play affordance */}
+                  <View style={styles.landscapePlayBadge}>
+                    <Ionicons name="play" size={20} color="#fff" />
+                  </View>
+
+                  {/* Resume progress */}
+                  <View style={styles.progressTrack}>
+                    <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
+                  </View>
+                </View>
+                <Text style={styles.landscapeTitle} numberOfLines={1}>{item.englishName}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
       </View>
-      
-      {/* Pagination dots for visual navigation indicator */}
-      <View style={styles.paginationDots}>
-        {carouselAnime.map((_, dotIndex) => (
-          <View
-            key={dotIndex}
-            style={[
-              styles.dot,
-              dotIndex === activeIndex && styles.activeDot
-            ]}
-          />
-        ))}
-      </View>
-    </TouchableOpacity>
-  );
+    );
+  };
 
   return (
-    <ScrollView 
-      style={styles.container} 
-      contentContainerStyle={styles.scrollContent}
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.heroScrollContent}
       showsVerticalScrollIndicator={false}
     >
       <StatusBar style="light" translucent />
-      
-      {/* Featured Anime Carousel Section */}
-      <View style={styles.carouselContainer}>
-        {carouselLoading ? (
-          /* Carousel loading state */
-          <View style={styles.carouselLoadingContainer}>
-            <ActivityIndicator size="large" color={Colors.dark.buttonBackground} />
-            <Text style={[styles.placeholderText, { marginTop: 10 }]}>Loading featured anime...</Text>
-          </View>
-        ) : infiniteCarouselData.length > 0 ? (
-          /* Infinite scrolling carousel with anime items */
-          <ScrollView
-            ref={carouselRef}
-            horizontal
-            pagingEnabled
-            showsHorizontalScrollIndicator={false}
-            onMomentumScrollEnd={handleCarouselScrollEnd}
-          >
-            {infiniteCarouselData.map((item, index) => renderCarouselItem(item, index))}
-          </ScrollView>
-        ) : (
-          /* Carousel error state */
-          <View style={styles.carouselLoadingContainer}>
-            <MaterialCommunityIcons name="alert-circle-outline" size={40} color={Colors.dark.buttonBackground} />
-            <Text style={[styles.placeholderText, { marginTop: 10 }]}>No featured anime available</Text>
-          </View>
-        )}
-      </View>
 
-      {/* Self-hosted Movies & Series Sections (hidden until catalog has content) */}
-      {renderCatalogSection('Movies', movies)}
-      {renderCatalogSection('Series', series)}
+      {/* 1. Hero / featured banner */}
+      {renderHero()}
 
-      {/* Manga Section */}
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <View style={styles.sectionTitleRow}>
-            <Text style={styles.sectionTitle}>Manga</Text>
-            <View style={styles.sectionTag}>
-              <Text style={styles.sectionTagText}>NEW</Text>
-            </View>
-          </View>
-          <TouchableOpacity
-            style={styles.moreButton}
-            onPress={() => router.push("/(tabs)/manga")}
-          >
-            <Text style={styles.moreButtonText}>More</Text>
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={20}
-              color={Colors.dark.buttonBackground}
-            />
-          </TouchableOpacity>
-        </View>
+      {/* 2. Continue Watching (hidden when empty) */}
+      {renderContinueWatching()}
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.scrollContainer}
-          contentContainerStyle={styles.scrollContentContainer}
-        >
-          {mangaLoading ?
-            Array(5).fill(0).map((_, index) => renderLoadingCard(index, 'manga', index === 4)) :
-            mangaList.length > 0 ?
-              mangaList.map((item, index, array) => renderMangaCard(item, index, array)) :
-              mangaError ? (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>{mangaError}</Text>
-                </View>
-              ) : (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>No manga available</Text>
-                </View>
-              )
-          }
-        </ScrollView>
-      </View>
+      {/* 3. Trending Now — anime → /(tabs)/details */}
+      {renderPosterRow({
+        title: 'Trending Now',
+        data: trendingAnime,
+        loading: animeLoading,
+        keyExtractor: (a: AnimeItem) => `trending-${a.id}`,
+        getImageUri: (a: AnimeItem) => getThumbnailUrl(a.thumbnail),
+        getLabel: (a: AnimeItem) => a.englishName || a.title || 'Unknown Anime',
+        onPressItem: (a: AnimeItem) => openAnime(a),
+        getListId: (a: AnimeItem) => a.id,
+        getListName: (a: AnimeItem) => a.englishName || a.title || 'Unknown Anime',
+        getListThumb: (a: AnimeItem) => a.thumbnail || '',
+      })}
 
-      {/* Trending Anime Section */}
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Trending</Text>
-          <TouchableOpacity
-            style={styles.moreButton}
-            onPress={() => router.push("/(tabs)/trending")}
-          >
-            <Text style={styles.moreButtonText}>More</Text>
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={20}
-              color={Colors.dark.buttonBackground}
-            />
-          </TouchableOpacity>
-        </View>
+      {/* 4. Movies — catalog → /catalog-details (hidden until populated) */}
+      {renderPosterRow({
+        title: 'Movies',
+        data: movies,
+        keyExtractor: (c: CatalogTitle) => `movie-${c.id}`,
+        getImageUri: (c: CatalogTitle) => cdnUrl(c.poster_path || c.backdrop_path),
+        getLabel: (c: CatalogTitle) => c.name,
+        onPressItem: (c: CatalogTitle) => router.push({ pathname: '/catalog-details', params: { slug: c.slug } }),
+        getListId: (c: CatalogTitle) => `${CDN_ID_PREFIX}${c.slug}`,
+        getListName: (c: CatalogTitle) => c.name,
+        getListThumb: (c: CatalogTitle) => cdnUrl(c.poster_path || c.backdrop_path),
+      })}
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.scrollContainer}
-          contentContainerStyle={styles.scrollContentContainer}
-        >
-          {loading ?
-            Array(5).fill(0).map((_, index) => renderLoadingCard(index, 'trending', index === 4)) :
-            trendingAnime.length > 0 ?
-              trendingAnime.map((item, index, array) => renderCard(item, 'trending', index, array)) :
-              error ? (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>{error}</Text>
-                </View>
-              ) : (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>No trending anime available</Text>
-                </View>
-              )
-          }
-        </ScrollView>
-      </View>
+      {/* 5. Series — catalog → /catalog-details (hidden until populated) */}
+      {renderPosterRow({
+        title: 'Series',
+        data: series,
+        keyExtractor: (c: CatalogTitle) => `series-${c.id}`,
+        getImageUri: (c: CatalogTitle) => cdnUrl(c.poster_path || c.backdrop_path),
+        getLabel: (c: CatalogTitle) => c.name,
+        onPressItem: (c: CatalogTitle) => router.push({ pathname: '/catalog-details', params: { slug: c.slug } }),
+        getListId: (c: CatalogTitle) => `${CDN_ID_PREFIX}${c.slug}`,
+        getListName: (c: CatalogTitle) => c.name,
+        getListThumb: (c: CatalogTitle) => cdnUrl(c.poster_path || c.backdrop_path),
+      })}
 
-      {/* Top Anime Section */}
-      <View style={styles.section}>
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Top</Text>
-          <TouchableOpacity
-            style={styles.moreButton}
-            onPress={() => router.push("/(tabs)/top")}
-          >
-            <Text style={styles.moreButtonText}>More</Text>
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={20}
-              color={Colors.dark.buttonBackground}
-            />
-          </TouchableOpacity>
-        </View>
+      {/* Inline banner — mid-scroll so the top of the page stays clean */}
+      <AdBanner />
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.scrollContainer}
-          contentContainerStyle={styles.scrollContentContainer}
-        >
-          {loading ?
-            Array(5).fill(0).map((_, index) => renderLoadingCard(index, 'top', index === 4)) :
-            topAnime.length > 0 ?
-              topAnime.map((item, index, array) => renderCard(item, 'top', index, array)) :
-              error ? (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>{error}</Text>
-                </View>
-              ) : (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>No top anime available</Text>
-                </View>
-              )
-          }
-        </ScrollView>
-      </View>
+      {/* 6. Anime — top anime → /(tabs)/details */}
+      {renderPosterRow({
+        title: 'Anime',
+        data: topAnime,
+        loading: animeLoading,
+        keyExtractor: (a: AnimeItem) => `top-${a.id}`,
+        getImageUri: (a: AnimeItem) => getThumbnailUrl(a.thumbnail),
+        getLabel: (a: AnimeItem) => a.englishName || a.title || 'Unknown Anime',
+        onPressItem: (a: AnimeItem) => openAnime(a),
+        getListId: (a: AnimeItem) => a.id,
+        getListName: (a: AnimeItem) => a.englishName || a.title || 'Unknown Anime',
+        getListThumb: (a: AnimeItem) => a.thumbnail || '',
+      })}
+
+      {/* 7. My List — watchlist items (hidden when empty) */}
+      {renderPosterRow({
+        title: 'My List',
+        data: watchlist,
+        keyExtractor: (w) => `mylist-${w.id}`,
+        getImageUri: (w) => (isCatalogId(w.id) ? cdnUrl(w.thumbnailUrl) : getThumbnailUrl(w.thumbnailUrl)),
+        getLabel: (w) => w.englishName,
+        onPressItem: (w) =>
+          isCatalogId(w.id)
+            ? openCatalogById(w.id)
+            : openAnime({ id: w.id, englishName: w.englishName } as AnimeItem),
+      })}
     </ScrollView>
   );
 }

@@ -2,7 +2,7 @@
 //
 // Metadata lives in Supabase (tables: titles, episodes — see
 // supabase_migrations_catalog.sql); media files live on the CDN
-// (Backblaze B2 behind Cloudflare — see docs/CDN_SETUP.md).
+// (Cloudflare R2 — see docs/CDN_SETUP.md).
 
 import { supabase } from './supabase';
 import { CatalogTitle, CatalogEpisode } from '../types/catalog';

@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { View, SafeAreaView, Text, TouchableOpacity, ScrollView } from "react-native";
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { router, useLocalSearchParams } from "expo-router";
+import { router } from "expo-router";
 import Colors from "../../constants/Colors";
 import { SearchBar } from "../../components";
 import { styles } from "../../styles/search.styles";
@@ -65,74 +65,8 @@ const animeGenres = [
   { id: "unknown", label: "Unknown", icon: "help-circle" }
 ];
 
-// Manga genres
-const mangaGenres = [
-  { id: "action", label: "Action", icon: "sword" },
-  { id: "adventure", label: "Adventure", icon: "hiking" },
-  { id: "comedy", label: "Comedy", icon: "emoticon-happy" },
-  { id: "drama", label: "Drama", icon: "drama-masks" },
-  { id: "fantasy", label: "Fantasy", icon: "auto-fix" },
-  { id: "horror", label: "Horror", icon: "ghost" },
-  { id: "isekai", label: "Isekai", icon: "transit-transfer" },
-  { id: "romance", label: "Romance", icon: "heart" },
-  { id: "psychological", label: "Psychological", icon: "brain" },
-  { id: "mystery", label: "Mystery", icon: "magnify" },
-  { id: "thriller", label: "Thriller", icon: "timer-sand" },
-  { id: "shounen", label: "Shounen", icon: "human-male" },
-  { id: "shoujo", label: "Shoujo", icon: "human-female" },
-  { id: "seinen", label: "Seinen", icon: "human-male" },
-  { id: "josei", label: "Josei", icon: "human-female" },
-  { id: "slice-of-life", label: "Slice of Life", icon: "food-apple" },
-  { id: "school", label: "School", icon: "school" },
-  { id: "supernatural", label: "Supernatural", icon: "ghost-outline" },
-  { id: "martial-arts", label: "Martial Arts", icon: "karate" },
-  { id: "historical", label: "Historical", icon: "book-open-page-variant" },
-  { id: "sci-fi", label: "Sci-Fi", icon: "rocket" },
-  { id: "mecha", label: "Mecha", icon: "robot" },
-  { id: "magic", label: "Magic", icon: "magic-staff" },
-  { id: "sports", label: "Sports", icon: "basketball" },
-  { id: "super-power", label: "Super Power", icon: "flash" },
-  { id: "game", label: "Game", icon: "gamepad-variant" },
-  { id: "harem", label: "Harem", icon: "account-multiple" },
-  { id: "ecchi", label: "Ecchi", icon: "heart-flash" },
-  { id: "vampire", label: "Vampire", icon: "needle" },
-  { id: "yaoi", label: "Yaoi", icon: "account-multiple" },
-  { id: "yuri", label: "Yuri", icon: "account-heart-outline" },
-  { id: "shounen-ai", label: "Shounen Ai", icon: "account-heart" },
-  { id: "manhwa", label: "Manhwa", icon: "book-open-page-variant" },
-  { id: "manhua", label: "Manhua", icon: "book-open-page-variant-outline" },
-  { id: "webtoons", label: "Webtoons", icon: "web" },
-  { id: "reincarnation", label: "Reincarnation", icon: "refresh" },
-  { id: "post-apocalyptic", label: "Post Apocalyptic", icon: "city-variant-outline" },
-  { id: "gender-bender", label: "Gender Bender", icon: "gender-male-female" },
-  { id: "cooking", label: "Cooking", icon: "food" },
-  { id: "medical", label: "Medical", icon: "medical-bag" },
-  { id: "military", label: "Military", icon: "shield" },
-  { id: "music", label: "Music", icon: "music" },
-  { id: "parody", label: "Parody", icon: "theater" },
-  { id: "police", label: "Police", icon: "police-badge" },
-  { id: "samurai", label: "Samurai", icon: "knife-military" },
-  { id: "4-koma", label: "4 Koma", icon: "grid" },
-  { id: "doujinshi", label: "Doujinshi", icon: "book-open" },
-  { id: "one-shot", label: "One Shot", icon: "numeric-1-circle" },
-  { id: "mature", label: "Mature", icon: "alert-circle" },
-  { id: "tragedy", label: "Tragedy", icon: "emoticon-sad" },
-  { id: "suspense", label: "Suspense", icon: "timer-sand" },
-  { id: "zombies", label: "Zombies", icon: "skull" },
-  { id: "monster-girls", label: "Monster Girls", icon: "ghost" },
-  { id: "youkai", label: "Youkai", icon: "ghost-outline" },
-  { id: "demons", label: "Demons", icon: "ghost" },
-  { id: "crossdressing", label: "Crossdressing", icon: "hanger" },
-  { id: "gyanu", label: "Gyanu", icon: "account-question" },
-  { id: "cars", label: "Cars", icon: "car" },
-  { id: "space", label: "Space", icon: "rocket-launch" },
-  { id: "dementia", label: "Dementia", icon: "brain" },
-  { id: "unknown", label: "Unknown", icon: "help-circle" }
-];
-
-// Storage keys for recent searches persistence (separate for anime and manga)
+// Storage key for recent searches persistence
 const RECENT_ANIME_SEARCHES_KEY = 'recent_anime_searches';
-const RECENT_MANGA_SEARCHES_KEY = 'recent_manga_searches';
 
 /**
  * Search Component
@@ -145,27 +79,21 @@ const RECENT_MANGA_SEARCHES_KEY = 'recent_manga_searches';
  * - Navigation to search results with proper parameter passing
  */
 export default function Search() {
-  const params = useLocalSearchParams<{ type?: string }>();
-  const initialSearchType = (params.type === 'manga' ? 'manga' : 'anime') as 'anime' | 'manga';
-  
   // State for search input and filters
   const [searchQuery, setSearchQuery] = useState(""); // Current search text input
   const [selectedGenres, setSelectedGenres] = useState<string[]>([]); // Selected genre filters
   const [recentSearches, setRecentSearches] = useState<string[]>([]); // Persisted recent search history
-  const [searchType, setSearchType] = useState<'anime' | 'manga'>(initialSearchType); // Toggle between anime and manga search
 
   /**
    * Recent Searches Loading Effect
-   * 
+   *
    * Loads previously saved search history from AsyncStorage on component mount.
    * Provides persistence across app sessions for better user experience.
    */
-  // Load recent searches from AsyncStorage based on search type
   useEffect(() => {
     const loadRecentSearches = async () => {
       try {
-        const storageKey = searchType === 'anime' ? RECENT_ANIME_SEARCHES_KEY : RECENT_MANGA_SEARCHES_KEY;
-        const storedSearches = await AsyncStorage.getItem(storageKey);
+        const storedSearches = await AsyncStorage.getItem(RECENT_ANIME_SEARCHES_KEY);
         if (storedSearches) {
           setRecentSearches(JSON.parse(storedSearches));
         } else {
@@ -177,29 +105,25 @@ export default function Search() {
     };
 
     loadRecentSearches();
-    // Clear selected genres when switching search type
-    setSelectedGenres([]);
-  }, [searchType]);
+  }, []);
 
   /**
    * Recent Searches Persistence Effect
-   * 
+   *
    * Automatically saves recent searches to AsyncStorage whenever the list changes.
-   * Ensures search history is preserved across app sessions (separate for anime/manga).
+   * Ensures search history is preserved across app sessions.
    */
-  // Save recent searches to AsyncStorage whenever they change
   useEffect(() => {
     const saveRecentSearches = async () => {
       try {
-        const storageKey = searchType === 'anime' ? RECENT_ANIME_SEARCHES_KEY : RECENT_MANGA_SEARCHES_KEY;
-        await AsyncStorage.setItem(storageKey, JSON.stringify(recentSearches));
+        await AsyncStorage.setItem(RECENT_ANIME_SEARCHES_KEY, JSON.stringify(recentSearches));
       } catch (error) {
         console.error('Error saving recent searches:', error);
       }
     };
 
     saveRecentSearches();
-  }, [recentSearches, searchType]);
+  }, [recentSearches]);
 
   /**
    * Primary Search Handler
@@ -230,21 +154,19 @@ export default function Search() {
       
       // Add genre filters parameter if any genres selected
       if (selectedGenres.length > 0) {
-        // Get the appropriate genre list based on search type
-        const genreList = searchType === 'anime' ? animeGenres : mangaGenres;
         // Format selected genres as comma-separated list
         const formattedGenres = selectedGenres.map(genreId => {
           // Convert genre IDs to labels for the API
-          const genre = genreList.find(g => g.id === genreId);
+          const genre = animeGenres.find(g => g.id === genreId);
           return genre ? genre.label : genreId;
         }).join(',');
-        
+
         params.genres = formattedGenres;
       }
-      
+
       // Add search type parameter
-      params.type = searchType;
-      
+      params.type = 'anime';
+
       // Navigate to search results with formatted parameters
       router.push({
         pathname: "/searchResults",
@@ -325,7 +247,7 @@ export default function Search() {
         pathname: "/searchResults",
         params: {
           query: search.trim(),
-          type: searchType
+          type: 'anime'
         }
       });
     }
@@ -346,26 +268,6 @@ export default function Search() {
           <Text style={styles.pageTitle}>Search</Text>
         </View>
 
-        {/* Tab toggle for Anime/Manga */}
-        <View style={styles.tabContainer}>
-          <TouchableOpacity 
-            style={[styles.tab, searchType === 'anime' && styles.tabActive]}
-            onPress={() => setSearchType('anime')}
-          >
-            <Text style={[styles.tabText, searchType === 'anime' && styles.tabTextActive]}>
-              Anime
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity 
-            style={[styles.tab, searchType === 'manga' && styles.tabActive]}
-            onPress={() => setSearchType('manga')}
-          >
-            <Text style={[styles.tabText, searchType === 'manga' && styles.tabTextActive]}>
-              Manga
-            </Text>
-          </TouchableOpacity>
-        </View>
-        
         {/* Search input and button container */}
         <View style={styles.searchContainer}>
           {/* Custom SearchBar component for text input */}
@@ -373,7 +275,7 @@ export default function Search() {
             value={searchQuery}
             onChangeText={setSearchQuery}
             onSubmit={handleSearch}
-            placeholder={searchType === 'anime' ? 'Search anime...' : 'Search manga...'}
+            placeholder="Search anime..."
           />
           {/* Search action button with conditional styling */}
           <TouchableOpacity 
@@ -407,8 +309,8 @@ export default function Search() {
             showsHorizontalScrollIndicator={false} 
             contentContainerStyle={styles.genresScrollContent}
           >
-            {/* Render genre selection boxes based on search type */}
-            {(searchType === 'anime' ? animeGenres : mangaGenres).map(genre => (
+            {/* Render anime genre selection boxes */}
+            {animeGenres.map(genre => (
               <TouchableOpacity 
                 key={genre.id}
                 style={[

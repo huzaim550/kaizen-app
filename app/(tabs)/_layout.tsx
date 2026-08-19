@@ -113,23 +113,8 @@ export default function TabLayout() {
         options={{
           headerShown: false, // Hide header for custom layout
           tabBarIcon: ({ focused, color }) => (
-            <MaterialCommunityIcons 
-              name={focused ? "compass-outline" : "compass-outline"} 
-              size={28} 
-              color={color} 
-            />
-          ),
-        }}
-      />
-      
-      {/* Readlist Tab - User's saved manga */}
-      <Tabs.Screen
-        name="readlist"
-        options={{
-          headerShown: false,
-          tabBarIcon: ({ focused, color }) => (
             <MaterialCommunityIcons
-              name="book-outline"
+              name={focused ? "home" : "home-outline"}
               size={28}
               color={color}
             />
@@ -144,7 +129,7 @@ export default function TabLayout() {
           headerShown: false,
           tabBarIcon: ({ focused, color }) => (
             <MaterialCommunityIcons 
-              name={focused ? "magnify" : "magnify"} 
+              name="magnify"
               size={28} 
               color={color} 
             />
@@ -158,10 +143,10 @@ export default function TabLayout() {
         options={{
           headerShown: false,
           tabBarIcon: ({ focused, color }) => (
-            <MaterialCommunityIcons 
-              name={focused ? "bookmark-outline" : "bookmark-outline"} 
-              size={28} 
-              color={color} 
+            <MaterialCommunityIcons
+              name={focused ? "bookmark" : "bookmark-outline"}
+              size={28}
+              color={color}
             />
           ),
         }}
@@ -173,10 +158,10 @@ export default function TabLayout() {
         options={{
           headerShown: false,
           tabBarIcon: ({ focused, color }) => (
-            <MaterialCommunityIcons 
-              name={focused ? "menu" : "menu"} 
-              size={28} 
-              color={color} 
+            <MaterialCommunityIcons
+              name="menu"
+              size={28}
+              color={color}
             />
           ),
         }}
@@ -202,25 +187,6 @@ export default function TabLayout() {
         }}
       />
 
-      {/* Hidden Screen: Manga Catalog - Full manga discovery list */}
-      <Tabs.Screen
-        name="manga"
-        options={{
-          href: null,
-          headerShown: true,
-          headerTitle: "Popular Manga",
-        }}
-      />
-
-      {/* Hidden Screen: Manga Details - Individual manga information */}
-      <Tabs.Screen
-        name="manga-details"
-        options={{
-          href: null,
-          headerShown: false,
-        }}
-      />
-      
       {/* Hidden Screen: Anime Details - Individual anime information */}
       <Tabs.Screen
         name="details"
@@ -238,17 +204,6 @@ export default function TabLayout() {
           headerShown: true,
           headerTitle: "Watch History",
           headerLeft: () => null, // Remove the default back button
-        }}
-      />
-
-      {/* Hidden Screen: Read History - Manga reading history */}
-      <Tabs.Screen
-        name="read-history"
-        options={{
-          href: null,
-          headerShown: true,
-          headerTitle: "Read History",
-          headerLeft: () => null,
         }}
       />
     </Tabs>

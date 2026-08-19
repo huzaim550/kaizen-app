@@ -17,8 +17,6 @@ import React, { useEffect, useRef } from 'react';
 import { useGlobalContext } from './GlobalProvider';
 import { useWatchlist } from '../contexts/WatchlistContext';
 import { useWatchHistory } from '../contexts/WatchHistoryContext';
-import { useReadHistory } from '../contexts/ReadHistoryContext';
-import { useReadlist } from '../contexts/ReadlistContext';
 import syncEngine from '../lib/syncEngine';
 
 export const SyncManager: React.FC = () => {
@@ -28,8 +26,6 @@ export const SyncManager: React.FC = () => {
   // triggering any additional cloud sync.
   const { reloadFromLocal: reloadWatchlist } = useWatchlist();
   const { reloadFromLocal: reloadWatchHistory } = useWatchHistory();
-  const { reloadFromLocal: reloadReadHistory } = useReadHistory();
-  const { reloadFromLocal: reloadReadlist } = useReadlist();
 
   const syncAttempted = useRef(false);
   const syncInProgress = useRef(false);
@@ -44,8 +40,6 @@ export const SyncManager: React.FC = () => {
     await Promise.all([
       reloadWatchlist(),
       reloadWatchHistory(),
-      reloadReadHistory(),
-      reloadReadlist(),
     ]);
     console.log('[SyncManager] All contexts reloaded');
   };

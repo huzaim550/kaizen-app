@@ -30,7 +30,6 @@ if (!APPWRITE_PROVIDER_ID) {
 // Configure how notifications are handled when app is in foreground
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
-    shouldShowAlert: true,      // Show notification banner (deprecated alias)
     shouldShowBanner: true,      // Show notification banner
     shouldShowList: true,        // Show in notification list
     shouldPlaySound: true,       // Play notification sound

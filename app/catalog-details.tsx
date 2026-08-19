@@ -17,6 +17,7 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import Colors from '../constants/Colors';
 import { catalogApi, cdnUrl, CDN_ID_PREFIX, episodeLabel } from '../lib/catalogApi';
 import { CatalogTitle, CatalogEpisode } from '../types/catalog';
+import AdBanner from '../components/AdBanner';
 
 export default function CatalogDetails() {
   const { slug } = useLocalSearchParams<{ slug: string }>();
@@ -164,6 +165,9 @@ export default function CatalogDetails() {
           )}
 
           {title.overview ? <Text style={styles.overview}>{title.overview}</Text> : null}
+
+          {/* Banner below the synopsis — clear of the Play button */}
+          <AdBanner />
 
           {/* Series: season selector + episode list */}
           {title.type === 'series' && (

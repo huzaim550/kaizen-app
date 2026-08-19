@@ -260,7 +260,7 @@ export const clearCacheIfExceedsLimit = async (): Promise<boolean> => {
  * 1. Clear files older than 24 hours
  * 2. Clear all cache if total size exceeds limit
  * 
- * Call this when reading manga chapters or periodically
+ * Call this periodically or after heavy image browsing
  * 
  * @returns Promise<{ oldFilesDeleted: number; fullClearPerformed: boolean }>
  */

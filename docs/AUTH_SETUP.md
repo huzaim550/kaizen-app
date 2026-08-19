@@ -75,6 +75,13 @@ By default Supabase sends a *link*; the app expects a *code*. Edit these two tem
 <p>The code expires in 1 hour. If you didn't request this, ignore this email.</p>
 ```
 
+### Code length must be 6
+
+The app validates codes as exactly 6 digits (`verify-otp.tsx`, `forgot-password.tsx`),
+but Supabase lets projects send longer codes. Check Dashboard →
+**Authentication → Sign In / Providers → Email → Email OTP Length** and make
+sure it is set to **6** — if it's 8 (or anything else), every code the app
+submits is rejected with "That code is invalid or has expired".
 
 ---
 

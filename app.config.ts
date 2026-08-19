@@ -83,6 +83,15 @@ export default {
           //   googleServicesFile: './google-services.json', // TODO: re-enable once you download the real file from Firebase Console
           // }
         }
+      ],
+      [
+        'react-native-google-mobile-ads',
+        {
+          // Falls back to Google's public *test* app ids, which need no AdMob
+          // account. Set the real ones in .env before a release build.
+          androidAppId: process.env.EXPO_PUBLIC_ADMOB_ANDROID_APP_ID || 'ca-app-pub-3940256099942544~3347511713',
+          iosAppId: process.env.EXPO_PUBLIC_ADMOB_IOS_APP_ID || 'ca-app-pub-3940256099942544~1458002511'
+        }
       ]
     ],
     extra: {

@@ -2,7 +2,7 @@
  * Local Storage Service
  *
  * Provides a thin, typed wrapper around AsyncStorage for all user-data
- * collections (watchlist, watch-history, readlist, read-history).
+ * collections (watchlist, watch-history).
  *
  * This is the LOCAL source of truth.  Contexts read from and write to
  * this layer only.  The SyncEngine is the single component that bridges
@@ -15,8 +15,6 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 const KEYS = {
   WATCHLIST: '@kaizen_local_watchlist',
   WATCH_HISTORY: '@kaizen_local_watchhistory',
-  READLIST: '@kaizen_local_readlist',
-  READ_HISTORY: '@kaizen_local_readhistory',
   LAST_SYNC_TIME: '@kaizen_last_sync_time',
   SYNC_META: '@kaizen_sync_meta', // per-collection last-sync timestamps
   PENDING_CHANGES: '@kaizen_pending_changes', // changes made since last sync
@@ -82,7 +80,7 @@ async function writeValue<T>(key: string, value: T): Promise<void> {
 export type ChangeAction = 'upsert' | 'delete';
 
 export interface PendingChange {
-  collection: 'watchlist' | 'watchHistory' | 'readlist' | 'readHistory';
+  collection: 'watchlist' | 'watchHistory';
   action: ChangeAction;
   /** A unique key for the item (e.g. animeId for watchlist, animeId_ep_audio for history) */
   itemKey: string;
@@ -133,15 +131,11 @@ async function clearPendingChangesForCollection(
 interface SyncMeta {
   watchlist: number;
   watchHistory: number;
-  readlist: number;
-  readHistory: number;
 }
 
 const DEFAULT_SYNC_META: SyncMeta = {
   watchlist: 0,
   watchHistory: 0,
-  readlist: 0,
-  readHistory: 0,
 };
 
 async function getSyncMeta(): Promise<SyncMeta> {
@@ -206,14 +200,6 @@ const localStorage = {
   // Watch History
   getWatchHistory: () => readArray<any>(KEYS.WATCH_HISTORY),
   setWatchHistory: (data: any[]) => writeArray(KEYS.WATCH_HISTORY, data),
-
-  // Readlist
-  getReadlist: () => readArray<any>(KEYS.READLIST),
-  setReadlist: (data: any[]) => writeArray(KEYS.READLIST, data),
-
-  // Read History
-  getReadHistory: () => readArray<any>(KEYS.READ_HISTORY),
-  setReadHistory: (data: any[]) => writeArray(KEYS.READ_HISTORY, data),
 
   // Pending changes
   getPendingChanges,

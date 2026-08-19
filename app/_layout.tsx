@@ -1,5 +1,5 @@
 // Expo Router components for navigation structure and routing
-import { Stack, router } from "expo-router";
+import { Stack, router, useRootNavigationState } from "expo-router";
 
 // React hooks for side effects and lifecycle management
 import { useEffect } from 'react';
@@ -43,12 +43,6 @@ import GlobalProvider from '../context/GlobalProvider';
 // Watchlist context for managing user's saved anime
 import { WatchlistProvider } from '../contexts/WatchlistContext';
 
-// Readlist context for managing saved manga
-import { ReadlistProvider } from '../contexts/ReadlistContext';
-
-// Read history context for tracking manga reading progress
-import { ReadHistoryProvider } from '../contexts/ReadHistoryContext';
-
 // Downloads context for managing offline content
 import DownloadsProvider from '../contexts/DownloadsContext';
 
@@ -66,6 +60,9 @@ import { checkForUpdates } from '../lib/versionService';
 
 // Notification service for push notifications
 import { notificationService } from '../lib/notificationService';
+
+// AdMob service for banner and interstitial ads
+import { initAds } from '../lib/adsService';
 
 // Custom alert component for dark-themed alerts
 import { CustomAlert, showErrorAlert } from '../components';
@@ -107,6 +104,12 @@ export default function RootLayout() {
   // Create URL prefix for deep link parsing
   const prefix = Linking.createURL('/');
 
+  // Root navigation state — used to gate any initial navigation until the
+  // Root Layout (Stack navigator) has actually mounted. Navigating before
+  // `rootNavigationState?.key` is defined throws
+  // "Attempted to navigate before mounting the Root Layout component."
+  const rootNavigationState = useRootNavigationState();
+
   /**
    * App Initialization Effect
    * 
@@ -120,9 +123,6 @@ export default function RootLayout() {
   useEffect(() => {
     async function prepare() {
       try {
-        // Reset the navigator to ensure we're starting fresh
-        router.setParams({});
-        
         console.log('Auth client initialized in _layout');
         
         // Configure system UI to match app background exactly
@@ -139,6 +139,9 @@ export default function RootLayout() {
 
         // Setup notification listeners on app start
         notificationService.setupNotificationListeners();
+
+        // Initialise ads early so the first pre-roll is preloaded before playback
+        initAds();
         
         // Add artificial delay to improve initial rendering
         await new Promise(resolve => setTimeout(resolve, 300));
@@ -157,15 +160,10 @@ export default function RootLayout() {
       }
     }
 
-    // Set up deep link handling for the app
+    // Set up deep link handling for the app. This live listener only fires
+    // post-mount (in response to real OS URL events), so it is safe to attach
+    // immediately without waiting for navigation readiness.
     const subscription = Linking.addEventListener('url', handleDeepLink);
-    
-    // Check for initial URL that might have opened the app
-    Linking.getInitialURL().then(url => {
-      if (url) {
-        handleDeepLink({ url });
-      }
-    });
 
     prepare();
 
@@ -174,6 +172,25 @@ export default function RootLayout() {
       subscription.remove();
     };
   }, []);
+
+  /**
+   * Initial URL Navigation (mount-safe)
+   *
+   * The cold-start URL that launched the app can trigger a `router.replace(...)`.
+   * That must NOT run before the Root Layout's <Stack> navigator has mounted,
+   * otherwise Expo Router throws "Attempted to navigate before mounting the
+   * Root Layout component." We gate it on `rootNavigationState?.key`, which is
+   * only defined once the root navigator is ready.
+   */
+  useEffect(() => {
+    if (!rootNavigationState?.key) return;
+
+    Linking.getInitialURL().then(url => {
+      if (url) {
+        handleDeepLink({ url });
+      }
+    });
+  }, [rootNavigationState?.key]);
 
   /**
    * Deep Link Handler
@@ -228,35 +245,31 @@ export default function RootLayout() {
   return (
     <DownloadsProvider>
       <WatchlistProvider>
-        <ReadlistProvider>
-          <WatchHistoryProvider>
-            <ReadHistoryProvider>
-            <GlobalProvider>
-              {/* Include both sync services for redundancy */}
-              <AuthSyncService />
-              <SyncManager />
-              <ThemeProvider value={DarkTheme}>
-                <StatusBar style="light" backgroundColor="#161622" />
-                {/* Root navigation stack with dark theme configuration */}
-                <Stack
-                  screenOptions={{
-                    headerShown: false, // Hide headers by default for custom navigation
-                    headerStyle: {
-                      backgroundColor: '#161622', // Dark header background
-                    },
-                    headerTintColor: '#FFFFFF', // White header text
-                    contentStyle: {
-                      backgroundColor: '#161622', // Dark screen background
-                    },
-                  }}
-                />
-                {/* Custom Alert Component for dark-themed alerts */}
-                <CustomAlert />
-              </ThemeProvider>
-            </GlobalProvider>
-            </ReadHistoryProvider>
-          </WatchHistoryProvider>
-        </ReadlistProvider>
+        <WatchHistoryProvider>
+          <GlobalProvider>
+            {/* Include both sync services for redundancy */}
+            <AuthSyncService />
+            <SyncManager />
+            <ThemeProvider value={DarkTheme}>
+              <StatusBar style="light" backgroundColor="#161622" />
+              {/* Root navigation stack with dark theme configuration */}
+              <Stack
+                screenOptions={{
+                  headerShown: false, // Hide headers by default for custom navigation
+                  headerStyle: {
+                    backgroundColor: '#161622', // Dark header background
+                  },
+                  headerTintColor: '#FFFFFF', // White header text
+                  contentStyle: {
+                    backgroundColor: '#161622', // Dark screen background
+                  },
+                }}
+              />
+              {/* Custom Alert Component for dark-themed alerts */}
+              <CustomAlert />
+            </ThemeProvider>
+          </GlobalProvider>
+        </WatchHistoryProvider>
       </WatchlistProvider>
     </DownloadsProvider>
   );

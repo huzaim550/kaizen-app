@@ -34,9 +34,11 @@ Important commands (package.json):
 - npm run lint — run linter
 - npm test — run tests
 
-## What was cleaned (minimal cleanup)
+## What was cleaned (moderate cleanup)
 - Removed ephemeral files and logs (.expo, expo-*.pid, expo-start*.log, .claude)
 - Removed tracked node_modules (repo now ignores node_modules)
+- Removed admin/ (static admin UI and server scripts), scripts/ (maintenance CLI tools), and ad-related files (components/AdBanner.tsx, lib/adsService.ts)
+- Removed docs/ADS_SETUP.md (ads setup) — remaining docs cover CDN, auth, and content workflows
 - Added .gitignore entries and a .env.example
 
 If anything important was removed accidentally, run: git checkout -- <path>

@@ -116,7 +116,7 @@ export const styles = StyleSheet.create({
   },
   controlsOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(22, 22, 34, 0.5)',
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
     justifyContent: 'space-between',
     paddingHorizontal: 20,
     paddingVertical: 16,
@@ -131,13 +131,8 @@ export const styles = StyleSheet.create({
   },
   topButton: {
     padding: 10,
-    backgroundColor: 'rgba(22, 22, 34, 0.8)',
+    backgroundColor: 'rgba(0, 0, 0, 0.4)',
     borderRadius: 22,
-    shadowColor: '#161622',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.4,
-    shadowRadius: 2,
-    elevation: 3,
   },
   videoTitle: {
     flex: 1,
@@ -146,6 +141,9 @@ export const styles = StyleSheet.create({
     fontWeight: '600',
     textAlign: 'center',
     marginHorizontal: 8,
+    textShadowColor: 'rgba(0, 0, 0, 0.6)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
   },
   centerControlsContainer: {
     flexDirection: 'column',
@@ -170,12 +168,17 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  // Play/pause button - slightly larger but no background circle
+  // Play/pause button — circular translucent chip so it reads as the primary action
   playPauseIcon: {
-    paddingHorizontal: width > 600 ? 56 : 28, // Increased spacing for both modes
-    paddingVertical: 12,
+    width: 76,
+    height: 76,
+    borderRadius: 38,
+    marginHorizontal: width > 600 ? 36 : 16,
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
   },
   bottomControlsBar: {
     width: '100%',
@@ -194,6 +197,7 @@ export const styles = StyleSheet.create({
   timeText: {
     color: 'white',
     fontSize: 12,
+    fontVariant: ['tabular-nums'], // digits keep a fixed width so labels don't jitter
   },
   timeLabel: {
     width: 45,
@@ -385,6 +389,6 @@ export const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   disabledButton: {
-    opacity: 0.9,
+    opacity: 0.35,
   },
 });

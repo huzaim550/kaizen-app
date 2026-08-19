@@ -762,8 +762,11 @@ export const DownloadsProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         let downloadDir: string;
         let filePath: string;
         
-        // Create a unique filename
-        const fileName = `kaizen_${downloadItem.animeId}_${downloadItem.audioType}_${downloadItem.episodeNumber}.mp4`;
+        // Create a unique filename. Ids can contain characters that break file
+        // URIs on Android (catalog ids look like 'cdn:the-diplomat-2025'), so
+        // strip everything unsafe.
+        const safeId = `${downloadItem.animeId}`.replace(/[^a-zA-Z0-9._-]/g, '-');
+        const fileName = `kaizen_${safeId}_${downloadItem.audioType}_${downloadItem.episodeNumber}.mp4`;
         
         if (Platform.OS === 'android') {
           // For Android, use cacheDirectory which is accessible to MediaLibrary

@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useCallback } from "react";
 import Image from '../../components/RefererImage';
 
 // React Native core components for UI rendering and device interaction
-import { Text, View, ScrollView, TouchableOpacity, Linking, Modal, TextInput } from 'react-native';
+import { Text, View, ScrollView, TouchableOpacity, Modal, TextInput } from 'react-native';
 
 // Material Community Icons for visual elements
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -29,7 +29,6 @@ import Constants from 'expo-constants';
 // Context hooks for downloads and watch history management
 import { useDownloads } from '../../contexts/DownloadsContext';
 import { useWatchHistory } from '../../contexts/WatchHistoryContext';
-import { useReadHistory } from '../../contexts/ReadHistoryContext';
 
 // Version service for manual update checking
 import { checkForUpdatesManually, versionService } from '../../lib/versionService';
@@ -52,7 +51,6 @@ interface MenuItemProps {
 
 // Static assets and constants
 const AppIcon = require('../../assets/images/icon.png');
-const GITHUB_URL = "https://github.com/serene-brew/kaizen-app";
 const APP_VERSION = "3.2.1";
 const DEFAULT_AVATAR_ICON = 'account-circle';
 
@@ -149,19 +147,6 @@ export default function More() {
   }, [logout]);
 
   /**
-   * External Link Handler
-   * 
-   * Opens GitHub repository in external browser
-   * Checks if URL can be opened before attempting to open
-   */
-  const openGitHub = useCallback(async () => {
-    const canOpen = await Linking.canOpenURL(GITHUB_URL);
-    if (canOpen) {
-      await Linking.openURL(GITHUB_URL);
-    }
-  }, []);
-
-  /**
    * Clear Downloads Handler
    * 
    * Shows confirmation dialog before navigating to downloads management
@@ -193,42 +178,22 @@ export default function More() {
     getLastWatchedEpisode
   } = useWatchHistory();
 
-  // Extract read history data
-  const { history: readHistory } = useReadHistory();
-
   /**
    * Watch History Statistics
-   * 
+   *
    * Calculate recent watch history stats for display
    */
   const watchHistoryStats = useMemo(() => {
     const recentItems = history.slice(0, 3); // Get 3 most recent items
     const totalWatched = history.length;
     const uniqueAnime = new Set(history.map(item => item.id)).size;
-    
+
     return {
       recentItems,
       totalWatched,
       uniqueAnime
     };
   }, [history]);
-
-  const readHistoryStats = useMemo(() => {
-    const recentItems = readHistory.slice(0, 3);
-    const totalRead = readHistory.length;
-    const uniqueManga = new Set(readHistory.map(item => item.id)).size;
-
-    return {
-      recentItems,
-      totalRead,
-      uniqueManga,
-    };
-  }, [readHistory]);
-
-  const getSafeReadPage = (page?: number, totalPages?: number): number | null => {
-    if (!totalPages || totalPages <= 0) return null;
-    return Math.min(Math.max(typeof page === 'number' ? Math.round(page) : 1, 1), totalPages);
-  };
 
   /**
    * Clear Watch History Handler
@@ -455,108 +420,6 @@ export default function More() {
         </TouchableOpacity>
       </View>
 
-      {/* Read History Hero Section */}
-      <View style={styles.heroSection}>
-        <TouchableOpacity 
-          style={styles.watchHistoryHero}
-          onPress={() => router.push('/(tabs)/read-history')}
-          activeOpacity={0.8}
-        >
-          <View style={styles.heroHeader}>
-            <View style={styles.heroTitleSection}>
-              <MaterialCommunityIcons
-                name="book-clock"
-                size={32}
-                color={Colors.dark.buttonBackground}
-              />
-              <View style={styles.heroTitleContainer}>
-                <Text style={styles.heroTitle}>Read History</Text>
-                <Text style={styles.heroSubtitle}>Resume your manga chapters</Text>
-              </View>
-            </View>
-            <MaterialCommunityIcons
-              name="chevron-right"
-              size={28}
-              color={Colors.dark.buttonBackground}
-            />
-          </View>
-          
-          {/* Show last read manga if available */}
-          {readHistoryStats.recentItems.length > 0 && (
-            <View style={styles.lastWatchedSection}>
-              <Text style={styles.lastWatchedLabel}>Last Read</Text>
-              <TouchableOpacity 
-                style={styles.lastWatchedItem}
-                onPress={() => router.push({
-                  pathname: '/manga-reader',
-                  params: {
-                    mangaId: readHistoryStats.recentItems[0].id,
-                    chapter: readHistoryStats.recentItems[0].chapter,
-                    title: readHistoryStats.recentItems[0].title,
-                    returnTo: 'read-history',
-                    source: 'read-history',
-                  }
-                })}
-                activeOpacity={0.8}
-              >
-                <Image
-                  source={{ uri: getThumbnailUrl(readHistoryStats.recentItems[0].thumbnailUrl) }}
-                  style={styles.lastWatchedThumbnail}
-                  resizeMode="cover"
-                />
-                <View style={styles.lastWatchedContent}>
-                  <Text style={styles.lastWatchedAnime} numberOfLines={2}>
-                    {readHistoryStats.recentItems[0].title}
-                  </Text>
-                  <Text style={styles.lastWatchedEpisode}>
-                    Chapter {readHistoryStats.recentItems[0].chapter}
-                  </Text>
-                  {readHistoryStats.recentItems[0].totalPages ? (
-                    <View style={styles.progressContainer}>
-                      <View style={styles.progressBackground}>
-                        <View 
-                          style={[
-                            styles.progressFill,
-                            { 
-                              width: `${Math.min(
-                                ((getSafeReadPage(readHistoryStats.recentItems[0].page, readHistoryStats.recentItems[0].totalPages) ?? 0) / readHistoryStats.recentItems[0].totalPages!) * 100,
-                                100
-                              )}%`
-                            }
-                          ]} 
-                        />
-                      </View>
-                      <Text style={styles.progressText}>
-                        {`${getSafeReadPage(readHistoryStats.recentItems[0].page, readHistoryStats.recentItems[0].totalPages) ?? 1} / ${readHistoryStats.recentItems[0].totalPages} pages`}
-                      </Text>
-                    </View>
-                  ) : (
-                    <Text style={styles.progressText}>Tap to continue reading</Text>
-                  )}
-                </View>
-                <MaterialCommunityIcons
-                  name="chevron-right"
-                  size={20}
-                  color={Colors.dark.secondaryText}
-                />
-              </TouchableOpacity>
-            </View>
-          )}
-          
-          {/* Empty State */}
-          {readHistoryStats.totalRead === 0 && (
-            <View style={styles.emptyState}>
-              <MaterialCommunityIcons
-                name="book-open-variant"
-                size={48}
-                color={Colors.dark.secondaryText}
-              />
-              <Text style={styles.emptyText}>Start reading to track your progress</Text>
-            </View>
-          )}
-        </TouchableOpacity>
-      </View>
-
       {/* Downloads Management Section */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Downloads & Storage</Text>
@@ -589,12 +452,6 @@ export default function More() {
           icon="information-outline"
           text="About Manzar"
           onPress={handleShowAbout}
-        />
-        {/* GitHub repository link */}
-        <MenuItem
-          icon="github"
-          text="View on GitHub"
-          onPress={openGitHub}
         />
       </View>
 
@@ -630,7 +487,7 @@ export default function More() {
       </View>
 
       {/* App branding footer */}
-      <Text style={styles.brandText}>Manzar by SereneBrew</Text>
+      <Text style={styles.brandText}>Powered By Manzar</Text>
       
       {/* Profile Edit Modal */}
       <Modal
@@ -713,31 +570,6 @@ export default function More() {
             <Text style={styles.aboutDescription}>
               Enjoy your experience, and let Manzar be your companion for movies, series and anime.
             </Text>
-            
-            {/* Developer credits with GitHub links */}
-            <View style={styles.aboutFeatures}>
-              <Text style={styles.aboutFeatureTitle}>Developed by:</Text>
-              <TouchableOpacity style={styles.developerLink} onPress={() => Linking.openURL('https://github.com/ImonChakraborty')}>
-                <View style={styles.aboutFeatureItem}>
-                  <MaterialCommunityIcons name="github" size={18} color={Colors.dark.buttonBackground} />
-                  <Text style={styles.aboutFeatureText}>RiserSama</Text>
-                </View>
-              </TouchableOpacity>
-              
-              <TouchableOpacity style={styles.developerLink} onPress={() => Linking.openURL('https://github.com/mintRaven-05')}>
-                <View style={styles.aboutFeatureItem}>
-                  <MaterialCommunityIcons name="github" size={18} color={Colors.dark.buttonBackground} />
-                  <Text style={styles.aboutFeatureText}>mintRaven</Text>
-                </View>
-              </TouchableOpacity>
-              
-              <TouchableOpacity style={styles.developerLink} onPress={() => Linking.openURL('https://github.com/serene-brew')}>
-                <View style={styles.aboutFeatureItem}>
-                  <MaterialCommunityIcons name="github" size={18} color={Colors.dark.buttonBackground} />
-                  <Text style={styles.aboutFeatureText}>SereneBrew Organization</Text>
-                </View>
-              </TouchableOpacity>
-            </View>
             
             {/* Close modal button */}
             <TouchableOpacity 
